@@ -13,6 +13,88 @@ TRANSIENT = (
 HUMAN = ("CAPTCHA_REQUIRED", "AUTH_REQUIRED", "ACCESS_DENIED", "ROBOTS_DISALLOWED", "ROBOTS_UNVERIFIED")
 MAX_RETRY_ATTEMPTS = 3
 
+
+OUTSIDE_TARGET_SQL = """(
+    NOT EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id)
+    AND EXISTS(SELECT FROM current_delivery_evidence e WHERE e.tender_id=t.id AND e.outside AND NOT e.unresolved)
+)"""
+
+NON_QUALIFYING_BOQ_SQL = """(
+    NOT EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed')
+    AND NOT EXISTS(SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id)
+    AND EXISTS(
+        SELECT FROM tender_documents d JOIN document_files f USING(digest)
+        WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+          AND NOT EXISTS(SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)
+    )
+    AND NOT EXISTS(
+        SELECT FROM tender_documents d JOIN document_files f USING(digest)
+        WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+          AND NOT EXISTS(SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)
+          AND (
+              jsonb_array_length(coalesce(f.findings->'items','[]'::jsonb)) > 0
+              OR coalesce((f.findings->'sheet_coverage'->>'complete')::boolean, true) = false
+              OR EXISTS(
+                  SELECT FROM jsonb_array_elements_text(coalesce(f.findings->'notes','[]'::jsonb)) n(v)
+                  WHERE n.v ILIKE '%failed%' OR n.v ILIKE '%was capped%' OR n.v ILIKE '%may be unread%'
+                     OR n.v ILIKE '%very little extractable text%' OR n.v ILIKE '%OCR%'
+                     OR n.v ILIKE '%No readable%' OR n.v ILIKE '%Table geometry could not%'
+              )
+          )
+    )
+    AND EXISTS(
+        SELECT FROM tender_documents d
+        JOIN attachment_parents p ON p.parent_document_id=d.id
+        JOIN attachment_inspections a ON a.id=p.attachment_id
+        JOIN document_files f ON f.digest=a.digest
+        WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+          AND a.role='boq_line_items' AND a.retrieval_state='downloaded'
+          AND a.extraction_state='extracted' AND NOT a.relevant
+    )
+    AND NOT EXISTS(
+        SELECT FROM tender_documents d
+        JOIN attachment_parents p ON p.parent_document_id=d.id
+        JOIN attachment_inspections a ON a.id=p.attachment_id
+        LEFT JOIN document_files f ON f.digest=a.digest
+        WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+          AND (
+              a.relevant
+              OR a.state IN ('pending','queued','running','failed','blocked')
+              OR a.extraction_state <> 'extracted'
+              OR (a.role IN ('boq_line_items','boq_document') AND (
+                  a.retrieval_state <> 'downloaded'
+                  OR f.digest IS NULL
+                  OR jsonb_array_length(coalesce(f.findings->'items','[]'::jsonb)) > 0
+                  OR coalesce((f.findings->'sheet_coverage'->>'complete')::boolean, true) = false
+                  OR EXISTS(
+                      SELECT FROM jsonb_array_elements_text(coalesce(f.findings->'notes','[]'::jsonb)) n(v)
+                      WHERE n.v ILIKE '%failed%' OR n.v ILIKE '%was capped%' OR n.v ILIKE '%may be unread%'
+                         OR n.v ILIKE '%very little extractable text%' OR n.v ILIKE '%OCR%'
+                         OR n.v ILIKE '%No readable%' OR n.v ILIKE '%Table geometry could not%'
+                  )
+              ))
+          )
+    )
+)"""
+
+RECOVERY_WINDOW_SQL = """
+    t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+    AND (t.deadline_date IS NULL OR t.deadline_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date)
+"""
+
+REVERSE_AUCTION_SQL = "upper(coalesce(t.verified_reference, t.official_id)) LIKE 'GEM/%/R/%'"
+BULK_RETRY_STAGE_SQL = "s.kind NOT IN ('gem_cancellation', 'ra_status')"
+
+BULK_RECOVERY_GUARDS_SQL = f"""
+    NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
+    AND NOT EXISTS(SELECT FROM upcoming_tenders u WHERE u.id=t.id)
+    AND NOT {NON_QUALIFYING_BOQ_SQL}
+    AND NOT (t.deadline_verified AND t.deadline<=now())
+    AND NOT {OUTSIDE_TARGET_SQL}
+    AND NOT t.auto_verification_conflict
+    AND NOT EXISTS(SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id)
+"""
+
 STAGES = """
     WITH attempts AS (
         SELECT j.tender_id,s.kind,s.url,s.state,s.code,j.state AS job_state,j.id AS job_id,
@@ -26,13 +108,21 @@ STAGES = """
 """
 
 
-def eligible_stages(conn, tender_id=None, *, include_unreached=False, limit=250):
-    return conn.execute(text(STAGES + """
+def eligible_stages(conn, tender_id=None, *, bulk_hold_codes, include_unreached=False, limit=250):
+    return conn.execute(text(STAGES + f"""
         SELECT s.tender_id,s.kind,s.url FROM stages s JOIN tenders t ON t.id=s.tender_id
         LEFT JOIN scan_hosts h ON h.host=split_part(s.url,'/',3)
-        WHERE t.source_key<>'aiims-jammu' AND t.review_state<>'excluded'
-            AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
-            AND (t.deadline_date IS NULL OR t.deadline_date>=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+        LEFT JOIN LATERAL (
+            SELECT j.state,j.error_code FROM verification_jobs j
+            WHERE j.tender_id=t.id AND j.action<>'reprocess_saved' ORDER BY j.id DESC LIMIT 1
+        ) latest ON true
+        WHERE t.review_state<>'excluded'
+            AND {RECOVERY_WINDOW_SQL}
+            AND (CAST(:tender AS uuid) IS NOT NULL OR (
+                {BULK_RECOVERY_GUARDS_SQL} AND NOT ({REVERSE_AUCTION_SQL}) AND {BULK_RETRY_STAGE_SQL}
+                AND coalesce(latest.error_code,'')<>ALL(:bulk_hold_codes)
+                AND (latest.state<>'blocked' OR coalesce(latest.error_code=ANY(:transient),false))
+            ))
             AND s.url LIKE 'https://%' AND h.block_code IS NULL
             AND (h.next_allowed IS NULL OR h.next_allowed<=now())
             AND s.transient_attempts<:retry_limit
@@ -42,7 +132,7 @@ def eligible_stages(conn, tender_id=None, *, include_unreached=False, limit=250)
         ORDER BY EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id) DESC,
                  t.deadline NULLS LAST,s.tender_id,s.kind,s.url LIMIT :limit
     """), {"transient": list(TRANSIENT), "tender": tender_id, "include_unreached": include_unreached,
-            "retry_limit": MAX_RETRY_ATTEMPTS, "limit": limit}).mappings().all()
+            "bulk_hold_codes": bulk_hold_codes, "retry_limit": MAX_RETRY_ATTEMPTS, "limit": limit}).mappings().all()
 
 
 def gap_report(conn, *, previous_institution_policy=False):
@@ -138,7 +228,7 @@ def gap_report(conn, *, previous_institution_policy=False):
 def classify_recovery(report, retryable):
     counts = Counter()
     for row in report["candidates"]:
-        if not row["discovered"] or row["source_key"] == "aiims-jammu":
+        if not row["discovered"]:
             state = "excluded"
         elif row["verified_active"]:
             state = "verified_active"

@@ -85,3 +85,144 @@ def hll_hp_purchase(findings, *, reference, original_digest, specifications):
     result["items"] = items
     result["destinations"] = destinations
     return result
+
+
+def extract_hll_consignee_schedule(blob, *, atc_url, atc_digest):
+    """Generalized HLL/centralized Section-P multi-hospital consignee matrix parser.
+
+    Extracts per-hospital quantities from Section P / Consignee Address PDF tables without
+    hardcoding tender IDs or digests, summing only qualifying target-region site quantities
+    for each tracked equipment line so national totals are never inflated as regional.
+    """
+    import re
+    import pymupdf
+    from critical_app.document_extract import PDF_EXTRACTION_LOCK, item_suggestion
+
+    if not blob:
+        return None
+    with PDF_EXTRACTION_LOCK, pymupdf.open(stream=blob, filetype="pdf") as pdf:
+        project_state = None
+        for page_index in range(min(6, len(pdf))):
+            head = pdf[page_index].get_text()
+            m_state = re.search(
+                r"(?:Location of Delivery|various hospitals of|hospitals in)\s*[:\-]?\s*"
+                r"(Himachal Pradesh|Punjab|Haryana|Jammu\s*(?:and|&)\s*Kashmir|Chandigarh|Uttarakhand)",
+                head,
+                re.I,
+            )
+            if m_state:
+                project_state = m_state.group(1)
+                break
+
+        items, destinations = [], []
+        schedule_pages = []
+        for page_num, page in enumerate(pdf, 1):
+            text = page.get_text()
+            if not re.search(r"SECTION\s*[-–]?\s*P\b", text, re.I) or not re.search(r"CONSIGNEE", text, re.I):
+                continue
+            tables = page.find_tables().tables if hasattr(page, "find_tables") else []
+            for table in tables:
+                rows = table.extract()
+                if not rows or len(rows) < 2:
+                    continue
+                header = [" ".join((cell or "").split()) for cell in rows[0]]
+                desc_col = next((i for i, h in enumerate(header) if re.search(r"description|item|equipment|goods", h, re.I)), None)
+                if desc_col is None:
+                    continue
+                total_col = next((i for i, h in enumerate(header) if re.fullmatch(r"total(?:\s+qty\.?)?", h, re.I)), len(header))
+                site_cols = [
+                    (i, header[i])
+                    for i in range(desc_col + 1, total_col)
+                    if header[i] and not re.fullmatch(r"s\.?\s*no\.?|unit|uom", header[i], re.I)
+                ]
+                if not site_cols:
+                    continue
+                site_geos = {}
+                for col_idx, site_name in site_cols:
+                    geo = classify_delivery(site_name)
+                    if geo.status == "unverified" and project_state:
+                        geo = classify_delivery(f"{site_name}, {project_state}")
+                    site_geos[col_idx] = (site_name, geo)
+
+                page_loc = f"Page {page_num} · Section P"
+                evidence = {"evidence_url": atc_url, "evidence_digest": atc_digest}
+                for row_cells in rows[1:]:
+                    cleaned = [" ".join((c or "").split()) for c in row_cells]
+                    if desc_col >= len(cleaned) or not cleaned[desc_col]:
+                        continue
+                    description = cleaned[desc_col]
+                    suggestion = item_suggestion(description, page_loc)
+                    if not suggestion:
+                        continue
+                    row_num_txt = cleaned[0] if desc_col > 0 and cleaned[0].isdigit() else None
+                    row_num = int(row_num_txt) if row_num_txt else len(items) + 1
+                    declared_total = None
+                    if total_col < len(cleaned) and cleaned[total_col].isdigit():
+                        declared_total = int(cleaned[total_col])
+                    target_qty = 0
+                    row_dests = []
+                    for col_idx, (site_name, geo) in site_geos.items():
+                        if col_idx >= len(cleaned) or not cleaned[col_idx].isdigit():
+                            continue
+                        qty = int(cleaned[col_idx])
+                        if qty <= 0:
+                            continue
+                        if geo.status == "verified":
+                            target_qty += qty
+                        address = f"{site_name}, {geo.state}" if geo.state and geo.state.casefold() not in site_name.casefold() else site_name
+                        row_dests.append({
+                            "address": address,
+                            "consignee_name": site_name,
+                            "location": f"{page_loc} · row {row_num}",
+                            "geography": asdict(geo),
+                            "district": geo.district,
+                            "state": geo.state,
+                            "quantity": qty,
+                            "delivery_days": 45,
+                            "row": row_num,
+                            "item_description": suggestion["description"],
+                            "item_location": f"{page_loc} · row {row_num}",
+                            "item_declared_quantity": declared_total or qty,
+                            "excerpt": f"{description} | {site_name}: {qty} | Total Qty: {declared_total or qty}",
+                            **evidence,
+                        })
+                    if row_dests:
+                        # Only record target-region sum when mixed national+regional; full declared total if all sites verified
+                        all_verified = all(d["geography"]["status"] == "verified" for d in row_dests)
+                        effective_qty = (declared_total if all_verified and declared_total else target_qty) or None
+                        items.append({
+                            **suggestion,
+                            "quantity": effective_qty,
+                            "unit": "pieces",
+                            "location": f"{page_loc} · row {row_num}",
+                            **evidence,
+                        })
+                        destinations.extend(row_dests)
+                        if page_num not in schedule_pages:
+                            schedule_pages.append(page_num)
+    if not items or not any(d["geography"]["status"] == "verified" for d in destinations):
+        return None
+    return {
+        "atc_url": atc_url,
+        "atc_digest": atc_digest,
+        "pages": schedule_pages,
+        "items": items,
+        "destinations": destinations,
+    }
+
+
+def apply_generalized_hll_schedule(findings, schedule):
+    """Apply a generalized Section-P hospital schedule onto primary GeM bid findings."""
+    if not schedule or not schedule.get("items") or not schedule.get("destinations"):
+        return None
+    result = deepcopy(findings)
+    result["package_base"] = deepcopy(findings.get("package_base", {
+        "items": findings.get("items", []), "destinations": findings.get("destinations", []),
+    }))
+    result["matched_hll_delivery_schedule"] = {schedule["atc_url"]: schedule["atc_digest"]}
+    orig_consignee = findings.get("fields", {}).get("consignee")
+    if orig_consignee and "gem_administrative_consignee" not in result.get("fields", {}):
+        result.setdefault("fields", {})["gem_administrative_consignee"] = dict(orig_consignee)
+    result["items"] = deepcopy(schedule["items"])
+    result["destinations"] = deepcopy(schedule["destinations"])
+    return result

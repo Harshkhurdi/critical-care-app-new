@@ -1,13 +1,15 @@
 # Phase 8 procurement evidence
 
-## Urgent bids checked on 30 November 2026
+## Urgent bids checked on 30 November and 1 December 2026
 
-The normal worker checked both exact public GeM bids. Jobs 1014 and 1015 completed with matching originals, published closing instants and corrigendum checks. Both records remained open at the time of the check.
+On 30 November, jobs 1014 and 1015 confirmed both 1 December closing bids open. On 1 December afternoon (~13:16–13:18 IST), the worker rechecked both bids plus the remaining active register:
 
-| Official bid | Purchase and delivery | Closing time in IST |
-| --- | --- | --- |
-| [GEM/2026/B/8258438](https://bidplus.gem.gov.in/showbidDocument/10147955) | 20 high-end patient monitors for Chandigarh | 1 December at noon |
-| [GEM/2026/B/8304644](https://bidplus.gem.gov.in/showbidDocument/10201297) | Defibrillators and multiparameter patient monitors for Jammu and Kashmir | 1 December at 21:00 |
+| Official bid | Purchase and delivery | Closing time in IST | 1 December final outcome (~22:20 IST) |
+| --- | --- | --- | --- |
+| [GEM/2026/B/8258438](https://bidplus.gem.gov.in/showbidDocument/10147955) | 20 high-end patient monitors for Chandigarh | 1 December at noon | Passed closing time and moved to `expired` automatically; post-close `recheck_status` job 1051 returned `partial / HTTP_ERROR` at 13:16:28 IST. |
+| [GEM/2026/B/8304644](https://bidplus.gem.gov.in/showbidDocument/10201297) | Defibrillators and multiparameter patient monitors for Jammu and Kashmir | 1 December at 21:00 | Job 1052 (`recheck_status`) confirmed `open` at 13:17:47 IST; passed its 21:00 IST closing and moved to `expired` automatically (`verified_active: 12 -> 11` before `8315522` promotion). |
+
+By 22:20 IST on 1 December, **12 Verified Active tenders** remain across 5 of 6 target regions (`chandigarh: 5`, `jammu-and-kashmir: 5`, `punjab: 1`, `himachal-pradesh: 1`, `haryana: 1`, `uttarakhand: 0`; cumulative closing windows `0 / 0 / 2 / 9` for `24h / 3d / 7d / 14d`). Ten carry 1 December official GeM verification checks (`8315522` at 22:16 IST plus `8280209`, `8285478`, `8270154`, `8267858`, `8249367`, `8303377`, `8289539`, `8129042`, `8275287` at 13:16–13:18 IST), while 2 (`8287946`, `8319460`) retain valid 28 November checks. `GEM/2026/B/7610104` (SKIMS Soura) remains canonically `cancelled` (job 1049, 13:19:51 IST) and gained verified `jammu-and-kashmir` delivery (PIN `190011`) during the evening `official-layout-12` local replay. [SKIMS cancellation evidence](phase8-legal-evidence.md)
 
 The Watchlist evaluates each closing window at the time of the read. The 24-hour, three-day, seven-day and fourteen-day totals are cumulative and use the same Verified Active view as the register. A past exact deadline drops out automatically.
 
@@ -31,9 +33,9 @@ The Watchlist evaluates each closing window at the time of the read. The 24-hour
 
 The seven opening Likely Active cases correspond to the original six equipment-uncertain records with a recent open listing and the Gujarat case. Two records expired after the morning baseline. Expiration remains separate from evidence recovery. The exact Kichha amendment and comparative evidence remain available. [Phase 7 evidence and official citations](phase7-evidence-resolution.md) · [Himachal maintenance announcement](https://hptenders.gov.in/Announcement.html)
 
-## New Himachal equipment lead
+## New Himachal equipment lead — Verified Active
 
-The exact GeM public check for [GEM/2026/B/8315522](https://bidplus.gem.gov.in/showbidDocument/10213965) found the same original with a 9 December 2026 closing at 17:00 IST. It reported no corrigendum at the check. The buyer-linked ATC and BOQ independently agree on 25 infusion pumps, 30 syringe pumps, 10 defibrillators and 99 patient or bedside monitors for KNH Shimla, CH Sunder Nagar, RH Una and CH Nurpur. Six central stations are a separate item class. The administrative GeM consignee in Kerala and the contractual installation facilities are both retained with their roles. [Source and installation evidence](phase8-source-capability.md)
+On 1 December 2026 at 22:16:31 IST, live worker job `1236` (`verify`) completed all four stages (`document`, `document`, `hll_listing`, `gem_status`) for [GEM/2026/B/8315522](https://bidplus.gem.gov.in/showbidDocument/10213965), automatically verifying the matching HLL institutional row (`https://www.lifecarehll.com/tender`) and re-confirming `procurement_status='open'` on GeM (`verification_at = 2026-12-01T22:16:26+05:30`, 9 December 2026 closing at 17:00 IST, `corrigendum=none`, `material_review=false`). The buyer-linked ATC and BOQ independently agree on 25 infusion pumps, 30 syringe pumps, 10 defibrillators and 99 patient or bedside monitors (164 devices across 9 confirmed lines covering `DEFIBRILLATORS`, `INFUSION_PUMPS`, and `PATIENT_MONITORS`) for KNH Shimla, CH Sunder Nagar, RH Una and CH Nurpur (`himachal-pradesh`). Six central stations remain a separate item class, and both the administrative GeM consignee in Kerala and the contractual installation facilities are retained with their roles. This is **Himachal Pradesh’s first Verified Active tender**. [Source and installation evidence](phase8-source-capability.md)
 
 ## Further evidence work
 

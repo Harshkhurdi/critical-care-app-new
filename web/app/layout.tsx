@@ -12,7 +12,10 @@ const setTheme = "try{var theme=localStorage.getItem('criticalcare-theme');if(th
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: setTheme }} /></head>
+      <head>
+        <meta name="color-scheme" content="light dark" />
+        <script dangerouslySetInnerHTML={{ __html: setTheme }} />
+      </head>
       <body>{children}</body>
     </html>
   );

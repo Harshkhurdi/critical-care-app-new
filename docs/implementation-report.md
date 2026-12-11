@@ -2,6 +2,38 @@
 
 ## Phase 8 measured results
 
+### 1 December 2026 evening final cutover snapshot (~22:20 IST)
+
+After landing the Phase 8 Wave 2 fixes (automatic `hll_listing` verification stage in migration `0037_hll_listing_verification`, `official-layout-12` parser version bump for local saved-document replay, and `stageLabels` UI updates), rebuilding the Next.js production bundle (`tsc --noEmit` + `next build`), and starting `/Users/harshkhurdi/Documents/critical-app` cleanly without manual `LC_ALL` (`env -u LC_ALL -u LANG ./start.command --no-open`, 10/10 `/health` checks ready, 1 active worker, Alembic `0037_hll_listing_verification`), the worker drained 249 targeted jobs (`verify` job `1236` for `GEM/2026/B/8315522` plus 248 local-only `reprocess_saved` jobs under `official-layout-12`) to `0 queued / 0 running` in 215 seconds (`complete: 60 -> 77`, `partial: 1172 -> 1404`, `blocked: 2`), followed by a fresh verified PostgreSQL backup (`criticalcare-20261201T165122Z-98b25ccc.dump`, ID `98b25ccc-3b1c-4f47-aa4e-e2c6ee9f95b7`, 4,198,637 bytes, SHA-256 `8edb60dba177f266a1d1675ee44f254f55d73778fbd101c19edad4602fbb5efe`).
+
+| Measure | 1 Dec 08:33 IST | 1 Dec 13:20 IST | 1 Dec 22:20 IST (final) |
+| --- | ---: | ---: | ---: |
+| Discovered tenders | 257 | 258 | 258 |
+| Confirmed equipment | 200 | 201 | 201 |
+| Verified target-region delivery | 41 | 42 | 43 |
+| Confirmed outside target | — | 176 | 181 |
+| Unknown delivery geography | 43 | 40 | 34 |
+| Official open-status evidence | — | 148 | 148 |
+| Open status with verified target delivery | — | 22 | 22 |
+| Verified Active | 13 | 12 | 12 |
+| Cancelled tenders | 0 | 1 | 1 |
+| Retryable tenders (`retryable_stage`) | — | 5 (3) | 5 (0) |
+| Protected originals | 534 | 535 | 535 |
+| Protected original bytes | 400,478,323 | 400,649,140 | 400,649,140 |
+| Local backups | 2 | 3 | 4 |
+| Backend regression passes (`env -u LC_ALL -u LANG`) | 469 | 493 | 503 |
+| Routine browser regression passes (Playwright) | 12 | 12 | 12 |
+
+Key Phase 8 final cutover outcomes verified in the running stack:
+
+- **First Verified Active tender for Himachal Pradesh (`GEM/2026/B/8315522`)**: Live worker job `1236` (`verify`, `22:16:18`–`22:16:31 IST`) passed `document`, `hll_listing`, and `gem_status`, clearing the HLL `listing_change` hold automatically and promoting `GEM/2026/B/8315522` (164 devices across `DEFIBRILLATORS`, `INFUSION_PUMPS`, and `PATIENT_MONITORS`, closing 9 December 17:00 IST) into `verified_active` (`himachal-pradesh: 1`, `chandigarh: 5`, `jammu-and-kashmir: 5`, `punjab: 1`, `haryana: 1`, `uttarakhand: 0`).
+- **Local `official-layout-12` saved-document replay (`reprocess_saved`)**: Reprocessed 248 saved-original tenders locally with zero re-downloads, reducing unknown delivery geography from `40 -> 34` (`target: 42 -> 43`, `outside: 176 -> 181`), including resolving `GEM/2026/B/7610104` (SKIMS Soura, 25 ICU ventilators, PIN `190011`) to verified `jammu-and-kashmir` delivery while preserving its canonical `procurement_status = 'cancelled'`, and draining `retryable_stage` (`3 -> 0`) and `needs_official_status_or_amendment` (`1 -> 0`).
+- **1 December deadline roll-off**: Both 1 December bids (`GEM/2026/B/8258438` at 12:00 IST and `GEM/2026/B/8304644` at 21:00 IST) expired automatically out of `verified_active`, leaving 12 Verified Active tenders with cumulative closing windows `0 / 0 / 2 / 9` (`24h / 3d / 7d / 14d`).
+- **GeM `RemoteDisconnected` retry, A4 spreadsheet continuation, `LC_ALL` fix, and UI**: Bounded `DISCONNECT_BACKOFF` retry on `http.client.RemoteDisconnected`, `sheet_coverage` + `attachment_page_checkpoints` continuation (Audit Finding A4), POSIX `C` locale enforcement in `scripts/local.sh`, and `stageLabels` coverage for `hll_listing`, `chamba_submission`, `gte_status`, `ra_status`, and `gem_cancellation` are live and verified across **503/503** backend tests (`44.88s`, `env -u LC_ALL -u LANG`) and **12/12** routine Playwright browser tests (`6.2s`; opt-in broad live Deep Scan skipped).
+- **Integrity invariants**: All 535 protected originals (400,649,140 bytes), all 88 disabled `aiims-jammu` observations (0 scan pages), and `local_scan_schedule = off` remained intact.
+
+### 1 December 2026 (08:33 IST) baseline snapshot
+
 The 1 December 2026, 08:33 IST snapshot uses the existing local PostgreSQL database and live API. It includes the late 30 November scans and the six new scoped HLL, ICMR and SKIMS checkpoints. Review counts and opportunity statuses are time-sensitive. The geographic and verification groups overlap.
 
 | Measure | Phase 7 baseline | Phase 8 snapshot |
@@ -37,10 +69,10 @@ The two OCR cases reused local originals. Five pages became readable in one file
 
 ### Remaining engineering and evidence
 
-- **Internal engineering**. Durable spreadsheet worksheet or row recovery remains open. Bounded extraction reports the omitted worksheets, rows, columns and item count. The production worker must finish applying any newer release changes before these counts can be updated.
-- **External access**. Restricted routes remain in the manual workflow. Same-session continuation still needs a supporting official portal and a live validation. GeM status checks for HLL returned a connection failure on 1 December.
-- **Official evidence**. GMC Chamba needs the original and legal verification. Rishikesh needs the buyer’s effective technical and CAMC clarification. Independent GTE legal clearance and both historic auction end states remain unresolved. The exact SKIMS successor remains unknown.
-- **Routine operations**. Scheduling remains off. During normal operation use the Watchlist and recovery controls and review rotating backups. All eight targeted verification gaps initially available after the sweep were either processed or removed from the automatically eligible list by 08:33 IST. [Operations runbook](operations-runbook.md)
+- **Internal engineering**. Durable spreadsheet worksheet and row continuation (Audit Finding A4), `official-layout-12` saved-document replay, and automated `hll_listing` verification (`0037_hll_listing_verification`) are implemented, migrated, and live-verified.
+- **External access**. Restricted routes remain in the manual workflow. Same-session continuation still needs a supporting official portal and a live validation. HP (`hptenders.gov.in`) and Uttarakhand (`uktenders.gov.in`) NIC portals redirected to maintenance on 1 December (~13:00 IST), and `chdpr.gov.in` returned HTTP 500 / TLS issuer errors.
+- **Official evidence**. GMC Chamba needs the original and legal verification after portal maintenance. Rishikesh needs the buyer’s effective technical and CAMC clarification. Independent GTE legal clearance, both historic auction end states, and the exact SKIMS successor remain unresolved.
+- **Routine operations**. Scheduling remains off. During normal operation use the Watchlist and recovery controls and review rotating backups. [Operations runbook](operations-runbook.md)
 
 ## Phase 6 procurement sources and linked evidence
 

@@ -1,5 +1,6 @@
 """Read factual notice metadata from AIIMS Rishikesh's public listing."""
 
+from dataclasses import replace
 from datetime import date, datetime
 import re
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -14,6 +15,7 @@ LISTING = f"{ORIGIN}/a1_1/?page_id=2525"
 HEADERS = ("Tender Reference", "Download Tender Document", "Start Date", "Last Date", "Related Links")
 UPLOAD_PATH = "/images/upload_documents/"
 TABLE_ATTRIBUTES = {"border": "1", "cellspacing": "0", "cellpadding": "0"}
+KICHHA_SITE = re.compile(r"\bkichha\b", re.I)
 
 
 class RishikeshTable(PublicTable):
@@ -95,6 +97,8 @@ def parse_rishikesh(html: str, page: PageSpec) -> list[dict]:
         if len(row) != len(HEADERS) or not row[0].text or not row[1].text:
             raise ValueError("A Rishikesh listing row has an unexpected layout.")
         reference, title = row[0].text, row[1].text
+        if re.fullmatch(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}[.,]+", reference, re.I):
+            reference = reference.rstrip(".,").upper()
         if excluded_institution(f"{reference} {title}"):
             continue
         primary = table.document_links(page.url, row[1])
@@ -120,6 +124,8 @@ def parse_rishikesh(html: str, page: PageSpec) -> list[dict]:
         }
         if not categories and primary and is_medical_package(title):
             notice["potential_medical"] = True
+        if KICHHA_SITE.search(title):
+            notice["listing_satellite"] = "aiims-kichha"
         notices.append(notice)
     return notices
 
@@ -131,5 +137,9 @@ class RishikeshAdapter(ListingAdapter):
             (PageSpec("new-tenders", 1, LISTING),),
             parse_rishikesh,
             "rishikesh-new-tenders-v2",
-            "Public New Tenders listing from AIIMS Rishikesh. Coverage is limited to this page.",
+            "Public New Tenders listing from AIIMS Rishikesh (including AIIMS Kichha Satellite Centre bids). "
+            "Coverage is limited to this page.",
         )
+
+    def fetch(self, page: PageSpec):
+        return replace(super().fetch(page), scope_limit=self.scope)

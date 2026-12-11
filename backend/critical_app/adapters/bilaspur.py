@@ -1,5 +1,6 @@
 """AIIMS Bilaspur's public GeM, CPPP, and quotation listings."""
 
+from dataclasses import replace
 from datetime import datetime
 import json
 import re
@@ -21,7 +22,7 @@ HEADERS = (
     "S.No.", "Reference No.", "Title", "Pre Bid Date", "Start Date", "End Date",
     "Extend Date", "Related Document", "Remarks",
 )
-BID_NUMBER = re.compile(r"\bGEM/\d{4}/B/\d+\b", re.IGNORECASE)
+BID_NUMBER = re.compile(r"\bGEM\s*/\s*(\d{4})\s*/\s*([BR])\s*/\s*(\d+)\b", re.IGNORECASE)
 
 
 def civil_date(value: str) -> str | None:
@@ -65,7 +66,7 @@ def parse_bilaspur(html: str, page: PageSpec) -> list[dict]:
         documents = official_documents(page.url, row[7].links)
         bid = BID_NUMBER.search(f"{reference} {title}")
         if bid:
-            bid_number = bid.group().upper()
+            bid_number = f"GEM/{bid[1]}/{bid[2].upper()}/{bid[3]}"
             key = stable_hash("gem-bid", bid_number)
         else:
             bid_number = None
@@ -108,6 +109,9 @@ class BilaspurAdapter(ListingAdapter):
 
     def plan_deep(self) -> list[PageSpec]:
         return list(self.pages)
+
+    def fetch(self, page: PageSpec):
+        return replace(super().fetch(page), scope_limit=self.scope)
 
     def plan_verify(self, connection) -> list[PageSpec]:
         # The only work is revisiting known public pages where saved candidates appeared.

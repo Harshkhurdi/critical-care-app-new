@@ -1,22 +1,26 @@
 """Apply explicit procurement fields while retaining source chronology and operator decisions."""
 from datetime import datetime
+import hashlib
 import json
 import re
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
+import pymupdf
 from sqlalchemy import text
 
-from critical_app.auto_verify_sources import IST, indian_deadline
+from critical_app.auto_verify_sources import IST, indian_deadline, retrieve_document
 from critical_app.delivery_geography import DeliveryGeography, classify_delivery
-from critical_app.document_extract import PARSER_VERSION
+from critical_app.document_extract import PARSER_VERSION, PDF_EXTRACTION_LOCK, extract_document
 from critical_app.documents import document_path, keep_original, read_protected_original
+from critical_app.adapters.aiims_jammu import extract_gem_document_id, reconcile_legacy_gem_filename
 from critical_app.adapters.gem import BID_NUMBER
 from critical_app.amendment_documents import upload_reference
 from critical_app.amendment_scope import additional_terms
 from critical_app.hll_hp_delivery import (
     HLL_HP_ATC, HLL_HP_ATC_URL, HLL_HP_BOQ, HLL_HP_BOQ_URL, HLL_HP_DELIVERY_LOCATION,
-    HLL_HP_ISSUER_MIRROR, HLL_HP_ORIGINAL, HLL_HP_ORIGINAL_URL, HLL_HP_REFERENCE, HLL_HP_SPECIFICATIONS, hll_hp_purchase,
+    HLL_HP_ISSUER_MIRROR, HLL_HP_ORIGINAL, HLL_HP_ORIGINAL_URL, HLL_HP_REFERENCE, HLL_HP_SPECIFICATIONS,
+    apply_generalized_hll_schedule, extract_hll_consignee_schedule, hll_hp_purchase,
 )
 from critical_app.processing_metrics import measure
 from critical_app.reviewed_purchase_packages import (
@@ -24,6 +28,91 @@ from critical_app.reviewed_purchase_packages import (
     vijaypur_purchase, without_package_binding,
 )
 from critical_app.submission_windows import record_submission_window
+
+
+EXTRACTION_CONFLICT = "The document contains conflicting labeled fields."
+MULTIPLE_VERSIONS_CONFLICT = "Multiple original versions contain purchased items. Check line and quantity changes."
+
+
+def _normalized_item_signature(items):
+    return [
+        (item.get("description"), item.get("category"), item.get("quantity"), item.get("unit"), item.get("location"))
+        for item in (items or ())
+    ]
+
+
+def pdf_originals_text_equivalent(blob_a: bytes, blob_b: bytes) -> bool:
+    """Return True only when two valid PDFs have identical per-page normalized text and extracted findings."""
+    if not (blob_a and blob_b and blob_a.startswith(b"%PDF-") and blob_b.startswith(b"%PDF-")):
+        return False
+    try:
+        with PDF_EXTRACTION_LOCK, pymupdf.open(stream=blob_a, filetype="pdf") as pdf_a, pymupdf.open(
+            stream=blob_b, filetype="pdf"
+        ) as pdf_b:
+            if pdf_a.needs_pass or pdf_b.needs_pass or len(pdf_a) == 0 or len(pdf_a) != len(pdf_b):
+                return False
+            total_chars = 0
+            for page_a, page_b in zip(pdf_a, pdf_b):
+                text_a = " ".join(page_a.get_text().split())
+                text_b = " ".join(page_b.get_text().split())
+                if text_a != text_b:
+                    return False
+                if len(text_a) < 20 and (page_a.get_images() or page_b.get_images()):
+                    return False
+                total_chars += len(text_a)
+            if total_chars < 20:
+                return False
+        extracted_a = extract_document(blob_a, "pdf", allow_ocr=False)
+        extracted_b = extract_document(blob_b, "pdf", allow_ocr=False)
+    except Exception:
+        return False
+    return (
+        extracted_a.get("fields") == extracted_b.get("fields")
+        and extracted_a.get("destinations") == extracted_b.get("destinations")
+        and _normalized_item_signature(extracted_a.get("items")) == _normalized_item_signature(extracted_b.get("items"))
+        and extracted_a.get("notes") == extracted_b.get("notes")
+    )
+
+
+def _matches_existing_pdf_originals(conn, tender_id, digest, kind, blob) -> bool:
+    if kind != "pdf":
+        return False
+    other_digests = conn.scalars(text("""
+        SELECT DISTINCT split_part(item_key, ':', 2)
+        FROM tender_items
+        WHERE tender_id=:id AND classification='confirmed'
+          AND item_key LIKE 'doc:%' AND item_key NOT LIKE :prefix
+    """), {"id": tender_id, "prefix": "doc:" + digest + ":%"}).all()
+    if not other_digests:
+        return False
+    for other_digest in other_digests:
+        other_kind = conn.scalar(text("SELECT kind FROM document_files WHERE digest=:d"), {"d": other_digest})
+        if other_kind != "pdf":
+            return False
+        other_blob = read_protected_original(other_digest)
+        if not other_blob or not pdf_originals_text_equivalent(blob, other_blob):
+            return False
+    return True
+
+
+def _recompute_auto_verification_conflict(conn, tender_id):
+    conn.execute(text("""UPDATE tenders SET auto_verification_conflict=EXISTS (
+        SELECT FROM verification_evidence f WHERE f.tender_id=:id AND f.field='conflict'
+          AND NOT (
+              f.value=:extraction_conflict AND EXISTS(SELECT FROM verification_evidence r
+                  WHERE r.tender_id=f.tender_id AND r.field='resolved_extraction_conflict'
+                    AND r.document_hash=f.document_hash AND r.id>f.id)
+          )
+          AND NOT (
+              f.value=:version_conflict AND EXISTS(SELECT FROM verification_evidence r
+                  WHERE r.tender_id=f.tender_id AND r.field='resolved_version_conflict'
+                    AND r.document_hash=f.document_hash AND r.id>f.id)
+          )
+    ) WHERE id=:id"""), {
+        "id": tender_id,
+        "extraction_conflict": EXTRACTION_CONFLICT,
+        "version_conflict": MULTIPLE_VERSIONS_CONFLICT,
+    })
 
 
 def evidence(conn, job, field, value, location, excerpt, url, digest=None, observed_at=None):
@@ -202,35 +291,40 @@ def explicit_terminal(conn, job, tender, status, dated, identity_matches, url, d
 
 def record_amendment(conn, job, step, digest, notice, dated, schedule_related):
     url = step["url"]
-    location = notice["location"]
+    location = notice.get("location") or (dated.get("location") if isinstance(dated, dict) else None) or "Amendment document"
 
     def record(field, value, where, excerpt):
         evidence(conn, job, field, value, where, excerpt, url, digest)
 
-    if notice.get("identifier"):
-        record("amendment_identifier", notice["identifier"], location,
+    identifier = notice.get("identifier")
+    if identifier:
+        record("amendment_identifier", identifier, location,
                "Corrigendum identifier printed on the cover of the tender-specific notice.")
     if not publication_stamp(dated):
         record("unverified_amendment_date", "Review required", location,
                "The notice has no verified publication date in effect.")
         return "partial", "MATERIAL_AMENDMENT_REVIEW", "The material notice has no verified publication date in effect."
     if notice.get("superseding_terms"):
-        record("superseding_buyer_terms", notice["identifier"], location, notice["superseding_terms"])
-    for change in notice["technical_revisions"]:
+        record("superseding_buyer_terms", identifier or notice.get("reference") or "Review required",
+               location, notice["superseding_terms"])
+    for change in notice.get("technical_revisions") or ():
         date_field = {"value": change["issue_date"]}
         if not publication_stamp(date_field):
             continue
-        where = f"{change['location']} · specification row {change['row']} · {change['issue_date']}"
+        change_location = change.get("location") or location
+        where = f"{change_location} · specification row {change['row']} · {change['issue_date']}"
         record("technical_specification_previous", change["previous"], where,
                f"Tender Technical Specification: {change['previous']}")
         record("technical_specification_revised", change["revised"], where,
                f"Reply: Accepted. Amendments: {change['revised']}")
-    for index, link in enumerate(notice["attachments"][:20]):
-        record("amendment_attachment", link["url"], link["location"],
-               f"{notice['identifier']}: buyer-uploaded ATC document {index + 1}.")
+    attachments = notice.get("attachments") or ()
+    for index, link in enumerate(attachments[:20]):
+        prefix = f"{identifier}: " if identifier else ""
+        record("amendment_attachment", link["url"], link.get("location") or location,
+               f"{prefix}buyer-uploaded ATC document {index + 1}.")
         if schedule_related and job["action"] != "reprocess_saved":
             schedule_related(conn, job["id"], "related", link["url"])
-    if len(notice["attachments"]) > 20 or notice.get("unread_attachment"):
+    if len(attachments) > 20 or notice.get("unread_attachment"):
         record("unread_amendment_attachment", "Review required", location,
                "A buyer document link could not be associated, or the document link limit was reached.")
     # A technical reply reports what the issuer authorized. It does not establish eligibility,
@@ -268,8 +362,43 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         year, number = short_hll_reference.groups()
         if reference in {f"GEM/{year}/B/{number}", f"GEM/{year}/R/{number}"}:
             expected = reference
-    if tender["source_key"] == "aiims-jammu":
-        return "excluded", "INSTITUTION_EXCLUDED", "The separate AIIMS Jammu institutional source remains excluded."
+    aiims_jammu_reconciled = None
+    if (
+        tender["source_key"] == "aiims-jammu"
+        and not tender["verified_reference"]
+        and step["kind"] == "document"
+        and step["url"] == tender["url"]
+    ):
+        listing_categories = conn.scalars(text("""
+            SELECT category_key FROM tender_items
+            WHERE tender_id=:id AND item_key LIKE 'listing:%' AND category_key IS NOT NULL
+        """), {"id": tender["id"]}).all()
+        gem_doc_id = extract_gem_document_id(tender["official_id"])
+        canonical_doc_ref = None
+        if gem_doc_id:
+            doc_url = f"https://bidplus.gem.gov.in/showbidDocument/{gem_doc_id}"
+            canonical_doc_ref = conn.scalar(text("""
+                SELECT upper(coalesce(verified_reference, official_id)) FROM tenders
+                WHERE source_key IN ('gem', 'gem-global')
+                  AND review_state <> 'excluded'
+                  AND (url = :doc_url OR url LIKE :doc_prefix)
+                ORDER BY (source_key = 'gem') DESC, (verified_reference IS NOT NULL) DESC, first_seen, id
+                LIMIT 1
+            """), {"doc_url": doc_url, "doc_prefix": f"{doc_url}/%"})
+        reconciliation = reconcile_legacy_gem_filename(
+            dict(tender),
+            step,
+            findings,
+            blob=blob,
+            kind=kind,
+            listing_categories=listing_categories,
+            canonical_doc_id_reference=canonical_doc_ref,
+        )
+        if reconciliation.matched and reconciliation.reconciled_reference:
+            expected = reconciliation.reconciled_reference
+            aiims_jammu_reconciled = reconciliation
+        elif reconciliation.blocker_detail:
+            return "partial", "IDENTITY_MISMATCH", reconciliation.blocker_detail
     if step["kind"] != "related" and conn.scalar(text("""
         SELECT EXISTS(SELECT FROM attachment_inspections WHERE url=:url AND digest=:digest)
     """), {"url": step["url"], "digest": digest}):
@@ -312,6 +441,102 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
                 UPDATE tender_items SET classification='review',quantity=NULL,quantity_unit=NULL
                 WHERE tender_id=:id AND item_key LIKE :prefix AND evidence_url=:atc AND classification='confirmed'
             """), {"id": tender["id"], "prefix": f"doc:{digest}:%", "atc": HLL_HP_ATC_URL})
+    elif step["kind"] == "document" and reference and not any(
+        (d.get("geography") or {}).get("status") == "verified" for d in addresses
+    ):
+        # RC-1 (generalized HLL Section-P ATC PDF) & RC-2 (standalone .doc/.docx PMSSY consignee tables)
+        ref_token = reference.replace("/", "_")
+        saved_docs = conn.execute(text("""
+            SELECT td.source_url, td.digest, df.kind, df.findings
+            FROM tender_documents td JOIN document_files df ON df.digest = td.digest
+            WHERE td.tender_id = :id AND td.provenance = 'official_retrieval' AND td.digest <> :digest
+            ORDER BY td.imported_at DESC
+        """), {"id": tender["id"], "digest": digest}).mappings().all()
+        resolved_atc = None
+        for doc_row in saved_docs:
+            if doc_row["kind"] not in {"pdf", "doc", "docx"}:
+                continue
+            try:
+                doc_blob = read_protected_original(doc_row["digest"])
+            except Exception:
+                continue
+            if doc_row["kind"] == "pdf":
+                sched = extract_hll_consignee_schedule(doc_blob, atc_url=doc_row["source_url"], atc_digest=doc_row["digest"])
+                if sched:
+                    resolved_atc = ("hll_schedule", sched, doc_row["source_url"], doc_row["digest"])
+                    break
+            else:
+                try:
+                    doc_res = extract_document(doc_blob, doc_row["kind"])
+                except Exception:
+                    continue
+                if doc_res.get("destinations") and any((d.get("geography") or {}).get("status") == "verified" for d in doc_res["destinations"]):
+                    conn.execute(text("UPDATE document_files SET findings=CAST(:f AS jsonb) WHERE digest=:d"),
+                                 {"f": json.dumps(doc_res), "d": doc_row["digest"]})
+                    resolved_atc = ("doc_consignee", doc_res, doc_row["source_url"], doc_row["digest"])
+                    break
+        if resolved_atc is None and kind == "pdf" and blob and any(
+            (d.get("state") or "").casefold() == "kerala" or (d.get("district") or "").casefold() == "thiruvananthapuram"
+            for d in addresses
+        ):
+            try:
+                with PDF_EXTRACTION_LOCK, pymupdf.open(stream=blob, filetype="pdf") as pdf:
+                    slafds_urls = [
+                        l["uri"] for p in pdf for l in p.get_links()
+                        if l.get("uri") and "fulfilment.gem.gov.in/contract/slafds" in l["uri"] and ref_token in l["uri"]
+                    ]
+            except Exception:
+                slafds_urls = []
+            for atc_url in dict.fromkeys(slafds_urls):
+                try:
+                    atc_blob, atc_kind = retrieve_document(atc_url)
+                except Exception:
+                    continue
+                if atc_kind == "pdf":
+                    atc_digest = hashlib.sha256(atc_blob).hexdigest()
+                    sched = extract_hll_consignee_schedule(atc_blob, atc_url=atc_url, atc_digest=atc_digest)
+                    if sched:
+                        keep_original(document_path(atc_digest), atc_blob)
+                        atc_findings = extract_document(atc_blob, "pdf", allow_ocr=False)
+                        conn.execute(text("""
+                            INSERT INTO document_files(digest,kind,bytes,findings) VALUES (:d,'pdf',:b,CAST(:f AS jsonb))
+                            ON CONFLICT(digest) DO NOTHING
+                        """), {"d": atc_digest, "b": len(atc_blob), "f": json.dumps(atc_findings)})
+                        atc_name = unquote(PurePosixPath(urlsplit(atc_url).path).name)[:160] or f"atc-{atc_digest[:8]}.pdf"
+                        if not atc_name.lower().endswith(".pdf"):
+                            atc_name += ".pdf"
+                        conn.execute(text("""
+                            INSERT INTO tender_documents(tender_id,digest,filename,source_url,provenance)
+                            VALUES (:id,:d,:name,:u,'official_retrieval')
+                            ON CONFLICT(tender_id,digest,source_url) DO NOTHING
+                        """), {"id": tender["id"], "d": atc_digest, "name": atc_name, "u": atc_url})
+                        resolved_atc = ("hll_schedule", sched, atc_url, atc_digest)
+                        break
+        if resolved_atc:
+            mode, payload, atc_url, atc_digest = resolved_atc
+            if mode == "hll_schedule":
+                merged = apply_generalized_hll_schedule(findings, payload)
+                if merged:
+                    findings, addresses, fields = merged, merged["destinations"], merged["fields"]
+                    evidence(conn, job, "purchase_specification", "Contractual installation schedule",
+                             f"Page {', '.join(str(p) for p in payload['pages'])} · Section P",
+                             "Generalized HLL Section-P hospital schedule resolved target-region delivery sites and quantities.",
+                             atc_url, atc_digest)
+            elif mode == "doc_consignee":
+                merged = dict(findings)
+                single_item = findings["items"][0]["description"] if len(findings.get("items") or ()) == 1 else None
+                merged["destinations"] = [
+                    {**d, "item_description": d.get("item_description") or single_item} if single_item else dict(d)
+                    for d in payload["destinations"]
+                ]
+                merged["fields"] = dict(findings.get("fields", {}))
+                if findings.get("fields", {}).get("consignee"):
+                    merged["fields"]["gem_administrative_consignee"] = dict(findings["fields"]["consignee"])
+                findings, addresses, fields = merged, merged["destinations"], merged["fields"]
+                evidence(conn, job, "purchase_specification", "Contractual consignee schedule",
+                         "Linked Word ATC consignee table",
+                         "Standalone Word ATC document resolved target-region hospital consignee sites.",
+                         atc_url, atc_digest)
     filename = unquote(PurePosixPath(urlsplit(url).path).name)[:160]
     if not filename.lower().endswith("."+kind):
         filename += "."+kind
@@ -340,6 +565,15 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         return "partial","IDENTITY_UNCONFIRMED","The document did not confirm the listed issuer ID."
     if step["kind"] == "related" and reference != expected:
         return "partial","IDENTITY_UNCONFIRMED","The linked notice needs an explicit matching tender reference."
+    if aiims_jammu_reconciled is not None:
+        evidence(
+            conn, job, "reconciled_gem_reference", aiims_jammu_reconciled.reconciled_reference,
+            "Page 1 · AIIMS Jammu legacy filename reconciliation",
+            f"Reconciled legacy AIIMS Jammu filename {tender['official_id']} "
+            f"(GeM doc ID {aiims_jammu_reconciled.gem_document_id}) to authoritative PDF bid number "
+            f"{aiims_jammu_reconciled.reconciled_reference}.",
+            url, digest,
+        )
     for key, item in fields.items():
         evidence(conn, job, key, item["value"], item["location"],
                  findings.get("field_excerpts", {}).get(key) or item["value"], url, digest)
@@ -356,18 +590,12 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     if BID_NUMBER.fullmatch(expected) and "/R/" in expected:
         return "partial", "RA_STAGE_UNVERIFIED", "This reverse-auction document needs a separate stage and eligibility check."
     if job["action"] == "reprocess_saved" and tender["auto_verification_conflict"]:
-        extraction_conflict = "The document contains conflicting labeled fields."
         if conn.scalar(text("""SELECT EXISTS(SELECT FROM verification_evidence WHERE tender_id=:id
             AND field='conflict' AND value=:conflict AND document_hash=:digest)"""),
-            {"id":tender["id"],"conflict":extraction_conflict,"digest":digest}):
+            {"id":tender["id"],"conflict":EXTRACTION_CONFLICT,"digest":digest}):
             evidence(conn,job,"resolved_extraction_conflict",digest,"Saved original review",
                      "The updated parser confirmed the same original without conflicting labels.",url,digest)
-            conn.execute(text("""UPDATE tenders SET auto_verification_conflict=EXISTS (
-                SELECT FROM verification_evidence f WHERE f.tender_id=:id AND f.field='conflict' AND NOT (
-                    f.value=:conflict AND EXISTS(SELECT FROM verification_evidence r
-                        WHERE r.tender_id=f.tender_id AND r.field='resolved_extraction_conflict'
-                            AND r.document_hash=f.document_hash AND r.id>f.id))) WHERE id=:id"""),
-                {"id":tender["id"],"conflict":extraction_conflict})
+            _recompute_auto_verification_conflict(conn, tender["id"])
     dated = fields.get("amendment_date") or fields.get("publication_date")
     if not notice and (step["kind"] == "related" or fields.get("revised_deadline")) and any(
             "very little extractable text" in note or "was capped" in note or
@@ -376,7 +604,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         return "partial", "MATERIAL_AMENDMENT_REVIEW", "Parts of the amendment remain unread. Check the complete notice."
     if notice:
         if notice.get("appendix_date"):
-            dated = {"value": notice["appendix_date"], "location": notice["location"]}
+            dated = {"value": notice["appendix_date"], "location": notice.get("location") or "Amendment document"}
             evidence(conn, job, "amendment_date", dated["value"], dated["location"],
                      "Issue date on the buyer's technical reply sheet.", url, digest)
         return record_amendment(conn, job, step, digest, notice, dated, schedule_related)
@@ -412,7 +640,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
         # A mirror with a shared issuer reference retains its own evidence when an older duplicate exists.
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:ref,101))"), {"ref":"gem:issuer-id:"+reference})
         overlap = conn.scalar(text("""SELECT EXISTS(SELECT FROM tenders WHERE id<>:id AND (verified_reference=:ref
-            OR (:source IN ('aiims-rishikesh','hll') AND source_key IN ('gem','gem-global','aiims-bilaspur','hll')
+            OR (:source IN ('aiims-rishikesh','aiims-jammu','hll') AND source_key IN ('gem','gem-global','aiims-bilaspur','aiims-jammu','hll')
                 AND upper(official_id)=:ref)))"""),
             {"id":tender["id"],"ref":reference,"source":tender["source_key"]})
         if overlap:
@@ -480,6 +708,7 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     other = conn.scalar(text("""SELECT EXISTS(SELECT FROM tender_items WHERE tender_id=:id
         AND classification='confirmed' AND item_key LIKE 'doc:%' AND item_key NOT LIKE :prefix)"""),
         {"id":tender["id"],"prefix":"doc:"+digest+":%"})
+    equivalent_original = other and _matches_existing_pdf_originals(conn, tender["id"], digest, kind, blob)
     for index,item in enumerate(findings["items"]):
         excerpt = item["description"]
         if item.get("quantity") is not None:
@@ -506,12 +735,20 @@ def persist_document(conn, job, tender, step, blob, kind, digest, findings, *, s
     if findings["items"] and not tender["manual_review"] and not other:
         conn.execute(text("UPDATE tenders SET review_state='confirmed' WHERE id=:id AND review_state='review'"),
                      {"id":tender["id"]})
-    if other and findings["items"] and not tender["manual_review"]:
-        mark_conflict(conn, job, "Multiple original versions contain purchased items. Check line and quantity changes.",url,digest)
+    if other and equivalent_original and tender["auto_verification_conflict"] and not tender["manual_review"]:
+        if conn.scalar(text("""SELECT EXISTS(SELECT FROM verification_evidence WHERE tender_id=:id
+            AND field='conflict' AND value=:conflict AND document_hash=:digest)"""),
+            {"id": tender["id"], "conflict": MULTIPLE_VERSIONS_CONFLICT, "digest": digest}):
+            evidence(conn, job, "resolved_version_conflict", digest, "Official evidence comparison",
+                     "Retrieved PDF copies have identical normalized text and extracted fields, differing only in PDF metadata.",
+                     url, digest)
+            _recompute_auto_verification_conflict(conn, tender["id"])
+    if other and findings["items"] and not tender["manual_review"] and not equivalent_original:
+        mark_conflict(conn, job, MULTIPLE_VERSIONS_CONFLICT, url, digest)
     if terminal and not terminal_verified:
         return "partial", "TERMINAL_STATUS_UNRESOLVED", "Terminal status needs a matching, in-effect official notice."
     if not deadline_valid:
         return "partial", "DEADLINE_UNVERIFIED", "The source deadline or its publication date could not be verified."
-    if not findings["items"]:
+    if not findings["items"] and not equivalent_original:
         return "partial","ITEM_UNCONFIRMED","No unambiguous qualifying purchase line was found in this document."
     return "complete",None,"Purchased-item and available tender fields recorded."

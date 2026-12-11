@@ -17,7 +17,7 @@ from critical_app.document_extract import extract_document
 from critical_app.documents import DocumentRecord, document_space_available, metadata, read_document_body, store_document_in_transaction
 
 router = APIRouter()
-LOCAL_REGISTER = "http://127.0.0.1:3000/#review-queue"
+LOCAL_REGISTER = "http://127.0.0.1:3010/#review-queue"
 
 
 class ImportedTender(BaseModel):
@@ -47,7 +47,7 @@ def save_import(name, kind, url, blob):
             if is_gem:
                 saved = connection.scalar(text("""
                     SELECT id FROM tenders
-                    WHERE source_key <> 'aiims-jammu' AND (
+                    WHERE (
                         verified_reference=:ref OR (identity_namespace=:scope AND upper(official_id)=:ref)
                         OR (source_key IN ('gem','gem-global','aiims-bilaspur','hll','icmr','manual-import')
                         AND upper(official_id)=:ref)
@@ -76,7 +76,7 @@ def save_import(name, kind, url, blob):
             document = store_document_in_transaction(connection, saved, name, kind, url, blob, existing)
             if created and not url:
                 connection.execute(text("UPDATE tenders SET url=:url WHERE id=:id"),
-                                   {"url": f"http://127.0.0.1:3000/backend/documents/{document.id}/download", "id": saved})
+                                   {"url": f"http://127.0.0.1:3010/backend/documents/{document.id}/download", "id": saved})
             if created and url and source in {"gem", "aiims-bilaspur"}:
                 connection.execute(text("""
                     INSERT INTO verification_jobs(tender_id,action,reason)

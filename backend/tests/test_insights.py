@@ -8,6 +8,13 @@ def test_insights_distinguishes_originals_checks_and_distinct_tenders(test_schem
     migrate()
     with database_engine().begin() as conn:
         conn.exec_driver_sql("INSERT INTO sources(key,name,url) VALUES ('gem','GeM','https://bidplus.gem.gov.in/all-bids')")
+        conn.exec_driver_sql("""
+            INSERT INTO sources(key,name,url,status) VALUES ('disabled-source','Disabled Portal','https://disabled.example.in','disabled')
+            ON CONFLICT (key) DO UPDATE SET status='disabled';
+            INSERT INTO tenders(official_id,title,source_key,url,identity_namespace)
+            VALUES('JAMMU/HOLD/1','User-disabled source candidate','disabled-source','https://disabled.example.in/tender','disabled:fixture'),
+                  ('GEM/2026/B/3','Candidate without documents','gem','https://bidplus.gem.gov.in/showbidDocument/3','gem:fixture')
+        """)
         tender = conn.exec_driver_sql("""INSERT INTO tenders(official_id,title,source_key,url,identity_namespace,buyer)
             VALUES('GEM/2026/B/1','Syringe pump','gem','https://bidplus.gem.gov.in/showbidDocument/1','gem:fixture','Test Buyer')
             RETURNING id""").scalar_one()
@@ -30,7 +37,10 @@ def test_insights_distinguishes_originals_checks_and_distinct_tenders(test_schem
     response = client.get('/insights?days=7')
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result['verification'] == {'awaiting': 1, 'without_documents': 0, 'queued_or_running': 0, 'needs_attention': 1}
+    buckets = client.get('/overview').json()['buckets']
+    assert buckets['external_blocked'] == 1
+    assert result['verification']['awaiting'] == buckets['awaiting_verification']
+    assert result['verification'] == {'awaiting': 1, 'without_documents': 1, 'queued_or_running': 0, 'needs_attention': 0}
     assert result['document_activity'] == {
         'official_originals': 1, 'completed_document_checks': 1, 'document_checks_needing_attention': 1,
         'recorded_amendments': 1, 'recorded_extensions': 1,

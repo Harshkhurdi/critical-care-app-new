@@ -4,24 +4,24 @@ Build clean-room in this repository. Keep the application on macOS loopback with
 
 ## Model assignments
 
-Use GPT-6.2 Astra Extra High as the lead for regular development and integration. Apply these assignments when available.
+Use Gemini 4 Neon (XHigh) as the lead for regular development and integration. Apply these assignments when available.
 
 | Work | Model | Reasoning |
 | --- | --- | --- |
-| System architecture and shared contracts | GPT-6.2 Astra | Max |
-| Python crawler framework | GPT-6.2 Astra | Extra High |
-| Individual official procurement adapters | GPT-6.2 Sol | High |
-| PostgreSQL schema and optimization | GPT-6.2 Astra | Extra High |
-| Database implementation against an agreed design | GPT-6.2 Sol | High |
-| PDF extraction, document processing, and OCR | GPT-6.2 Sol | Extra High |
-| Equipment classification and deduplication | GPT-6.2 Astra | Max |
-| Human-assisted CAPTCHA workflow | GPT-6.2 Sol | High |
-| API and worker architecture | GPT-6.2 Astra | Extra High |
-| Dashboard design and interaction architecture | GPT-6.2 Astra | High |
-| Dashboard components, filters, and bounded API or worker implementation | GPT-6.2 Sol | High |
-| Automated tests | GPT-6.2 Sol | Extra High |
-| Difficult integration, debugging, and final independent audit | GPT-6.2 Astra | Max |
+| System architecture and shared contracts | Gemini 4 Neon | XHigh |
+| Python crawler framework | Gemini 4 Neon | XHigh |
+| Individual official procurement adapters | Gemini 4 Neon | Medium |
+| PostgreSQL schema and optimization | Gemini 4 Neon | XHigh |
+| Database implementation against an agreed design | Gemini 4 Neon | Medium |
+| PDF extraction, document processing, and OCR | Gemini 4 Neon | Medium |
+| Equipment classification and deduplication | Gemini 4 Neon | XHigh |
+| Human-assisted CAPTCHA workflow | Gemini 4 Neon | Medium |
+| API and worker architecture | Gemini 4 Neon | XHigh |
+| Dashboard design and interaction architecture | Gemini 4 Neon | High |
+| Dashboard components, filters, and bounded API or worker implementation | Gemini 4 Neon | Medium |
+| Automated tests | Gemini 4 Neon | Medium |
+| Difficult integration, debugging, and final independent audit | Gemini 4 Neon | XHigh |
 
 ## Delegation
 
-Define shared interfaces, data contracts, and acceptance criteria before delegating. Parallelize substantial independent workstreams with distinct file ownership. Use Ultra for work of that kind when the host offers it. Give each agent a bounded task and request its changed files, verification evidence, and limitations. The lead owns integration and verifies normal entry points. Ask an independent Astra Max agent to review accuracy, coverage, and reliability before declaring the complete system ready. If usage limits interrupt the agents, carry forward verified work and disclose the review gaps.
+Define shared interfaces, data contracts, and acceptance criteria before delegating. Parallelize substantial independent workstreams with distinct file ownership. Use Orchestrator (Neon) for work of that kind when the host offers it. Give each agent a bounded task and request its changed files, verification evidence, and limitations. The lead owns integration and verifies normal entry points. Ask an independent Gemini 4 Neon (XHigh) agent to review accuracy, coverage, and reliability before declaring the complete system ready. If usage limits interrupt the agents, carry forward verified work and disclose the review gaps.

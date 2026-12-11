@@ -19,11 +19,27 @@ import { CoverageMatrix, SourceRequirements } from "./coverage-matrix";
 import { AttachmentMonitor } from "./attachment-monitor";
 import { ScanSchedule } from "./scan-schedule";
 import { VerificationJobs } from "./verification-jobs";
-import { TenderLifecycle, TenderReasons, TenderStatusTabs, defaultTenderSelection, readTenderSelection, tenderHref, tenderScopeLabel, verificationLabel, type TenderCounts, type TenderSelection } from "./tender-visibility";
+import { DispositionExplanation, TenderLifecycle, TenderReasons, TenderStatusTabs, defaultTenderSelection, readTenderSelection, tenderHref, tenderScopeLabel, verificationLabel, type TenderCounts, type TenderSelection } from "./tender-visibility";
 
 type Check = { name: string; status: string; detail: string };
-type Health = { status: "ready" | "degraded"; checks: Check[] };
+type RuntimeIdentity = {
+  canonical_project_path: string;
+  git_revision: string;
+  backend_version: string;
+  alembic_revision: string;
+  parser_version: string;
+  worker_identity: string;
+  database_identity: string;
+};
+type Health = { status: "ready" | "degraded"; checks: Check[]; runtime_identity?: RuntimeIdentity };
 type Dimension = { key: string; label: string; active?: number | null; candidates?: number | null; confirmed?: number | null };
+type TenderDimensions = {
+  equipment?: string;
+  geography?: string;
+  lifecycle?: string;
+  workflow?: string;
+  legal?: string;
+};
 type Tender = {
   key?: string; id: string; title: string; source: string; published: string | null; deadline: string | null;
   url: string | null; region: string | null; category: string | null; status: string;
@@ -41,13 +57,24 @@ type Tender = {
   candidate_category_keys?: string[]; confirmed_category_keys?: string[]; region_keys?: string[];
   verified_equipment_regions?: Record<string, string[]>;
   material_review?: boolean; closing_24h?: boolean; closing_3?: boolean; closing_7?: boolean; closing_14?: boolean;
+  primary_disposition?: string | null;
+  dimensions?: TenderDimensions | null;
+  secondary_badges?: string[];
+  confirmed_equipment?: boolean;
+  target_region_confirmed?: boolean;
+  watchlist_buyer?: string | null;
+  disposition_explanation?: string;
 };
 type Counts = Partial<Record<"active" | "closing_24h" | "closing_3" | "closing_7" | "closing_14" | "review" |
   "newly_discovered" | "recently_extended" | "source_failures" | "captcha_required", number | null>>;
 type Scan = { status: string; detail?: string; updated_at?: string };
 type Overview = {
   counts: Counts; categories: Dimension[]; regions: Dimension[]; sources: Source[]; tenders?: Tender[];
-  buckets: TenderCounts; confirmed_relevant?: number | null;
+  buckets: TenderCounts;
+  confirmed_relevant?: number | null;
+  confirmed_equipment?: number | null;
+  target_region_confirmed?: number | null;
+  disposition_counts?: Partial<Record<string, number | null>>;
   scan?: Scan | null; scan_status?: string | null; status?: string; detail?: string;
   coverage?: {
     observed_sources: number; source_failures: number; captcha_required: number;
@@ -150,15 +177,16 @@ function daysRemaining(tender: Tender) {
   return Number.isNaN(days) ? "—" : String(days);
 }
 
-function Metric({ title, value, unavailable, icon: Icon, prominent = false, detail, to }: {
-  title: string; value?: number | null; unavailable: string; icon: LucideIcon; prominent?: boolean; detail?: string; to: string;
+function Metric({ title, value, unavailable, icon: Icon, prominent = false, compact = false, detail, to }: {
+  title: string; value?: number | null; unavailable: string; icon: LucideIcon; prominent?: boolean; compact?: boolean; detail?: string; to: string;
 }) {
   const Element = value == null ? "article" : "a";
+  const showDetail = value == null || Boolean(detail) || !compact;
   return (
-    <Element href={value == null ? undefined : to} className={`metric ${prominent ? "metric-primary" : ""}`}>
-      <div className="metric-top"><h2>{title}</h2><span className="metric-icon"><Icon size={17} strokeWidth={1.7} aria-hidden /></span></div>
+    <Element href={value == null ? undefined : to} className={`metric${prominent ? " metric-primary" : ""}${compact ? " metric-compact" : ""}`}>
+      <div className="metric-top"><h2>{title}</h2><span className="metric-icon"><Icon size={compact ? 15 : 17} strokeWidth={1.7} aria-hidden /></span></div>
       <div className="metric-value" aria-label={value == null ? unavailable : undefined}>{count(value)}</div>
-      <p>{value == null ? unavailable : detail}</p>
+      {showDetail ? <p>{value == null ? unavailable : detail}</p> : null}
     </Element>
   );
 }
@@ -193,7 +221,7 @@ function Breakdown({ title, subtitle, rows, icon, destination, rowHref }: {
 }
 
 function EquipmentBreakdown({ rows }: { rows: (Dimension & { icon: LucideIcon })[] }) {
-  return <Panel title="Equipment groups" action={<TextLink to="tenders">View tenders</TextLink>}>
+  return <Panel title="Equipment groups" subtitle="Discovered candidates and confirmed equipment" action={<TextLink to="tenders">View tenders</TextLink>}>
     <ul className="breakdown equipment-visibility">
       {rows.map(({ key, label, icon: Icon, candidates, confirmed }) => <li key={key}>
         <span className="row-icon"><Icon size={17} strokeWidth={1.65} aria-hidden /></span>
@@ -231,20 +259,78 @@ function SourceList({ sources }: { sources: Source[] }) {
   );
 }
 
+function formatDiagnosticReport(health: Health): string {
+  const lines = [
+    `CriticalCare Tender Intelligence — Local Diagnostic Report`,
+    `Status: ${health.status}`,
+  ];
+  if (health.runtime_identity) {
+    const id = health.runtime_identity;
+    lines.push(
+      `Canonical project path: ${id.canonical_project_path}`,
+      `Git revision: ${id.git_revision}`,
+      `Backend version: ${id.backend_version}`,
+      `Alembic revision: ${id.alembic_revision}`,
+      `Parser version: ${id.parser_version}`,
+      `Worker identity: ${id.worker_identity}`,
+      `Database identity: ${id.database_identity}`,
+    );
+  }
+  lines.push("Checks:");
+  for (const check of health.checks) {
+    lines.push(`- ${check.name} [${check.status}]: ${check.detail}`);
+  }
+  return lines.join("\n");
+}
+
 function SystemChecks({ health }: { health: Health | null }) {
+  const [copied, setCopied] = useState("");
+
   if (!health?.checks.length) {
     return <Empty icon={ShieldCheck} title="Readiness checks unavailable">Start the local application and select Refresh to check its services.</Empty>;
   }
 
+  async function copyReport() {
+    if (!health) return;
+    try {
+      await navigator.clipboard.writeText(formatDiagnosticReport(health));
+      setCopied("Diagnostic report copied.");
+    } catch {
+      setCopied("Clipboard access unavailable.");
+    }
+  }
+
+  const identity = health.runtime_identity;
+
   return (
-    <ul className="checks">
-      {health.checks.map((check) => (
-        <li key={check.name}>
-          <div><strong>{labelOf(check.name)}</strong><p>{check.detail}</p></div>
-          <Badge tone={statusTone[keyOf(check.status)]}>{labelOf(check.status)}</Badge>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="checks">
+        {health.checks.map((check) => (
+          <li key={check.name}>
+            <div><strong>{labelOf(check.name)}</strong><p>{check.detail}</p></div>
+            <Badge tone={statusTone[keyOf(check.status)]}>{labelOf(check.status)}</Badge>
+          </li>
+        ))}
+      </ul>
+      {identity ? (
+        <details style={{ marginTop: "0.75rem" }}>
+          <summary>Runtime identity · {identity.alembic_revision} · {identity.parser_version}</summary>
+          <dl className="storage-readouts" style={{ marginTop: "0.5rem" }}>
+            <div><dt>Project path</dt><dd><code>{identity.canonical_project_path}</code></dd></div>
+            <div><dt>Git revision</dt><dd><code>{identity.git_revision}</code></dd></div>
+            <div><dt>Backend version</dt><dd>{identity.backend_version}</dd></div>
+            <div><dt>Alembic revision</dt><dd><code>{identity.alembic_revision}</code></dd></div>
+            <div><dt>Parser version</dt><dd><code>{identity.parser_version}</code></dd></div>
+            <div><dt>Worker identity</dt><dd>{identity.worker_identity}</dd></div>
+            <div><dt>Database identity</dt><dd>{identity.database_identity}</dd></div>
+          </dl>
+        </details>
+      ) : null}
+      <div className="storage-actions" style={{ marginTop: "0.75rem" }}>
+        <button className="button" type="button" onClick={() => void copyReport()}>Copy Diagnostic Report</button>
+        {copied ? <span role="status" className="panel-note">{copied}</span> : null}
+      </div>
+    </>
   );
 }
 
@@ -281,7 +367,9 @@ function TenderDetails({ tender, regions, onClose, onChanged, onOpenPrimary }: {
   const submissionSource = safeSource(tender.submission_window_url ?? null);
   const details = [
     [tenderIsListingOnly(tender) ? "Provisional listing reference" : "Tender ID", tender.id], ["Equipment", tender.category], ["Buyer", tender.buyer],
-    ["Institution", tender.institution], ["Region", tender.region ?? "Region unverified"], ["Quantity", tender.quantity ?? "Quantity unknown"],
+    ["Institution", tender.institution],
+    ...(tender.watchlist_buyer ? [["Watchlist buyer", tender.watchlist_buyer]] : []),
+    ["Region", tender.region ?? "Region unverified"], ["Quantity", tender.quantity ?? "Quantity unknown"],
     ["Published", tender.published ? formattedDate(tender.published) : "Publication date unknown"], ["Deadline", displayedDeadline(tender)],
     ...(tender.procurement_stage ? [["Procurement stage", tender.procurement_stage]] : []),
     ...(tender.gte_reported_closing ? [["GTE listing closing time", tender.gte_reported_closing]] : []),
@@ -294,15 +382,20 @@ function TenderDetails({ tender, regions, onClose, onChanged, onOpenPrimary }: {
       ["Published submission closes", submissionTime(tender.submission_closes_at)],
       ["Submission window checked", tender.submission_window_checked_at ? submissionTime(tender.submission_window_checked_at) : null],
     ] : []),
-    ["Equipment verification", verificationLabel(tender.equipment_verification)],
-    ["Delivery region verification", verificationLabel(tender.geography_verification)],
+    ...(tender.primary_disposition ? [["Primary disposition", labelOf(tender.primary_disposition)]] : []),
+    ["Equipment verification", verificationLabel(tender.dimensions?.equipment ?? tender.equipment_verification)],
+    ["Delivery region verification", verificationLabel(tender.dimensions?.geography ?? tender.geography_verification)],
     ["Deadline verification", verificationLabel(tender.deadline_verification)],
+    ...(tender.dimensions?.lifecycle ? [["Lifecycle stage", labelOf(tender.dimensions.lifecycle)]] : []),
+    ...(tender.dimensions?.workflow ? [["Workflow state", labelOf(tender.dimensions.workflow)]] : []),
+    ...(tender.dimensions?.legal ? [["Legal verification", labelOf(tender.dimensions.legal)]] : []),
     ["Source", tender.source], ["Last checked", tender.checked ? formattedDate(tender.checked) : "Pending official check"],
   ];
   return (
     <dialog ref={dialog} className="tender-dialog" onCancel={onClose} aria-labelledby="tender-detail-title">
       <header><h2 id="tender-detail-title">{tender.title}</h2><button className="icon-button" type="button" aria-label="Close tender details" onClick={onClose}><X size={19} /></button></header>
-      <TenderLifecycle buckets={tender.buckets} />
+      <TenderLifecycle buckets={tender.buckets} primaryDisposition={tender.primary_disposition} />
+      <DispositionExplanation explanation={tender.disposition_explanation} />
       {tender.synthesized_title ? <p className="tender-context">Short label generated from the official listing.</p> : null}
       {deadlineNote(tender) ? <p className="tender-context">{deadlineNote(tender)}</p> : null}
       <dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "Unknown"}</dd></div>)}</dl>
@@ -337,14 +430,14 @@ const tenderFilterSelects = [
 ] as const;
 type TenderFilters = {
   query: string; exactReference: boolean; categories: string[];
-  region: string; source: string; buyer: string; institution: string; status: string;
+  region: string; source: string; buyer: string; institution: string; watchlist: string; status: string;
   deadlineFrom: string; deadlineTo: string;
 };
 type TenderSort = { key: TableSort; reverse: boolean };
 type SavedTenderView = { name: string; filters: TenderFilters; sort: TenderSort; tenderHash?: string };
 const defaultFilters: TenderFilters = {
   query: "", exactReference: false, categories: [], region: "", source: "",
-  buyer: "", institution: "", status: "", deadlineFrom: "", deadlineTo: "",
+  buyer: "", institution: "", watchlist: "", status: "", deadlineFrom: "", deadlineTo: "",
 };
 const defaultSort: TenderSort = { key: "deadline", reverse: false };
 const excelRowLimit = 10_000;
@@ -353,12 +446,19 @@ function savedViewsFromStorage(key: string): SavedTenderView[] {
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(saved)) return [];
-    return saved.filter((entry) => typeof entry?.name === "string" && entry.name &&
-      (entry.tenderHash === undefined || typeof entry.tenderHash === "string") &&
-      entry.filters && Object.entries(defaultFilters).every(([field, initial]) =>
-        Array.isArray(initial) ? Array.isArray(entry.filters[field]) && entry.filters[field].every((value: unknown) => typeof value === "string") :
-          typeof entry.filters[field] === typeof initial) &&
-      typeof entry.sort?.reverse === "boolean" && tableFields.some(([field]) => field === entry.sort.key));
+    return saved.flatMap((entry) => {
+      if (typeof entry?.name !== "string" || !entry.name) return [];
+      if (entry.tenderHash !== undefined && typeof entry.tenderHash !== "string") return [];
+      if (!entry.filters || typeof entry.filters !== "object") return [];
+      const hydrated = { ...defaultFilters, ...entry.filters };
+      const validFilters = Object.entries(defaultFilters).every(([field, initial]) =>
+        Array.isArray(initial)
+          ? Array.isArray(hydrated[field]) && hydrated[field].every((value: unknown) => typeof value === "string")
+          : typeof hydrated[field] === typeof initial,
+      );
+      if (!validFilters || typeof entry.sort?.reverse !== "boolean" || !tableFields.some(([field]) => field === entry.sort.key)) return [];
+      return [{ name: entry.name, filters: hydrated as TenderFilters, sort: entry.sort as TenderSort, ...(entry.tenderHash ? { tenderHash: entry.tenderHash } : {}) }];
+    });
   } catch {
     return [];
   }
@@ -369,7 +469,7 @@ function splitValues(value?: string | null) {
 }
 
 function useTenderSearch(query: string, exact: boolean) {
-  const [result, setResult] = useState<{ query: string; ids: Set<string> } | null>(null);
+  const [result, setResult] = useState<{ query: string; ranks: Map<string, number> } | null>(null);
   useEffect(() => {
     if (!query || exact) return;
     const controller = new AbortController();
@@ -380,20 +480,24 @@ function useTenderSearch(query: string, exact: boolean) {
         });
         if (!response.ok) return;
         const data: { ids: string[] } = await response.json();
-        if (!controller.signal.aborted) setResult({ query, ids: new Set(data.ids) });
+        if (!controller.signal.aborted) {
+          setResult({ query, ranks: new Map(data.ids.map((id, index) => [id, index])) });
+        }
       } catch {
         // Local matching remains available while PostgreSQL search is unavailable.
       }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [query, exact]);
-  return !exact && result?.query === query ? result.ids : null;
+  return !exact && result?.query === query ? result.ranks : null;
 }
 
 type RegisterState = "loading" | "unavailable" | "stale" | "ready";
 
 function selectionMatches(tender: Tender, selection: TenderSelection) {
-  if (!tender.buckets.includes(selection.bucket)) return false;
+  const inBucket = tender.buckets.includes(selection.bucket)
+    || (selection.bucket !== "discovered" && tender.primary_disposition === selection.bucket);
+  if (!inBucket) return false;
   const { category, region, scope } = selection;
   if (selection.bucket === "verified_active" && tender.verified_equipment_regions) {
     const links = tender.verified_equipment_regions;
@@ -401,9 +505,18 @@ function selectionMatches(tender: Tender, selection: TenderSelection) {
     if (region && !(category ? links[category] : Object.values(links).flat()).includes(region)) return false;
   } else {
     if (region && !tender.region_keys?.includes(region)) return false;
-    if (category && !(scope === "confirmed" ? tender.confirmed_category_keys : tender.candidate_category_keys)?.includes(category)) return false;
+    if (category && !((scope === "confirmed" || scope === "target_confirmed") ? tender.confirmed_category_keys : tender.candidate_category_keys)?.includes(category)) return false;
   }
-  if (scope === "confirmed") return Boolean(tender.confirmed_relevant);
+  if (scope === "confirmed") return Boolean(tender.confirmed_equipment ?? tender.confirmed_relevant);
+  if (scope === "target_confirmed") {
+    return Boolean(
+      tender.target_region_confirmed ?? (
+        (tender.confirmed_equipment ?? tender.confirmed_relevant) &&
+        ((tender.region_keys?.length ?? 0) > 0 || Object.keys(tender.verified_equipment_regions ?? {}).length > 0)
+      ),
+    );
+  }
+  if (scope === "watchlist") return Boolean(tender.watchlist_buyer);
   if (scope) return Boolean(tender[scope]);
   return true;
 }
@@ -476,8 +589,12 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
 
   const search = filters.query.toLowerCase().trim();
   const terms = search ? search.split(/\s+/) : [];
-  const searchMatches = useTenderSearch(search, filters.exactReference);
+  const searchRanks = useTenderSearch(search, filters.exactReference);
   const selectedTenders = reviewOnly ? tenders : tenders.filter((tender) => selectionMatches(tender, selection));
+  const watchlistOptions = [...new Set([
+    ...selectedTenders.flatMap((row) => row.watchlist_buyer ? [row.watchlist_buyer] : []),
+    ...(filters.watchlist && filters.watchlist !== "__any__" ? [filters.watchlist] : []),
+  ])].sort((a, b) => a.localeCompare(b, "en-IN"));
   const optionValues = (key: (typeof tenderFilterSelects)[number][0] | "category") => {
     const chosen = key === "category" ? filters.categories : [filters[key]];
     const observed = selectedTenders.flatMap((row) => {
@@ -492,15 +609,28 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
     if (filters.exactReference && search && tender.id.toLowerCase() !== search) return false;
     if (filters.categories.length && !splitValues(tender.category).some((value) => filters.categories.includes(value))) return false;
     if (filters.region && !splitValues(tender.region).includes(filters.region)) return false;
+    if (filters.watchlist === "__any__" && !tender.watchlist_buyer) return false;
+    if (filters.watchlist && filters.watchlist !== "__any__" && tender.watchlist_buyer !== filters.watchlist) return false;
     if (tenderFilterSelects.some(([key]) => key !== "region" && filters[key] && filters[key] !== tender[key])) return false;
     if (filters.deadlineFrom || filters.deadlineTo) {
       const date = deadlineDate(tender);
       if (!date || (filters.deadlineFrom && date < filters.deadlineFrom) || (filters.deadlineTo && date > filters.deadlineTo)) return false;
     }
-    if (filters.exactReference || !search || (tender.key && searchMatches?.has(tender.key))) return true;
-    const searchable = [tender.title, tender.id, tender.source, tender.buyer, tender.institution, tender.category, tender.region].filter(Boolean).join(" ").toLowerCase();
+    if (filters.exactReference || !search || (tender.key && searchRanks?.has(tender.key))) return true;
+    const searchable = [tender.title, tender.id, tender.source, tender.buyer, tender.institution, tender.watchlist_buyer, tender.category, tender.region, tender.disposition_explanation].filter(Boolean).join(" ").toLowerCase();
     return terms.every((term) => searchable.includes(term));
   }).sort((left, right) => {
+    if (search) {
+      const leftExact = left.id.toLowerCase() === search;
+      const rightExact = right.id.toLowerCase() === search;
+      if (leftExact !== rightExact) return leftExact ? -1 : 1;
+      if (searchRanks && searchRanks.size > 0) {
+        const lr = left.key ? searchRanks.get(left.key) : undefined;
+        const rr = right.key ? searchRanks.get(right.key) : undefined;
+        if (lr != null && rr != null && lr !== rr) return lr - rr;
+        if (lr != null || rr != null) return lr != null ? -1 : 1;
+      }
+    }
     const a = field(left, sort.key);
     const b = field(right, sort.key);
     if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
@@ -618,6 +748,13 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
                 {optionValues(key).map((option) => <option key={option} value={option}>{key === "status" ? tenderStatus(option) : option}</option>)}
               </select>
             </label>)}
+            <label>Watchlist buyer
+              <select value={filters.watchlist} onChange={(event) => updateFilters({ watchlist: event.target.value })}>
+                <option value="">Any</option>
+                <option value="__any__">Any watchlist buyer ({count(selectedTenders.filter((row) => Boolean(row.watchlist_buyer)).length)})</option>
+                {watchlistOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+            </label>
             <label>Deadline from (IST)<input type="date" value={filters.deadlineFrom} max={filters.deadlineTo || undefined} onChange={(event) => updateFilters({ deadlineFrom: event.target.value })} /></label>
             <label>Deadline to (IST)<input type="date" value={filters.deadlineTo} min={filters.deadlineFrom || undefined} onChange={(event) => updateFilters({ deadlineTo: event.target.value })} /></label>
           </div>
@@ -648,7 +785,7 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
         <>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Tender table">
             <table>
-              <thead><tr>{tableFields.map(([key, label]) => <th key={key} scope="col" aria-sort={sort.key === key ? (sort.reverse ? "descending" : "ascending") : "none"}>
+              <thead><tr>{tableFields.map(([key, label]) => <th key={key} scope="col" className={key === "quantity" || key === "remaining" ? "cell-numeric" : undefined} aria-sort={sort.key === key ? (sort.reverse ? "descending" : "ascending") : "none"}>
                 <button type="button" onClick={() => { setSort({ key, reverse: sort.key === key && !sort.reverse }); setSelectedView(""); setPage(0); }}>
                   {label}{sort.key === key ? (sort.reverse ? <ArrowDown size={12} /> : <ArrowUp size={12} />) : null}
                 </button>
@@ -658,16 +795,16 @@ function TenderTable({ tenders, categories, regions, state, counts, selection, s
                   <td><button className="table-title" type="button" onClick={() => setSelected(tender)}>{tender.title}</button>
                     {tender.synthesized_title ? <small className="tender-context">Generated listing label</small> : null}</td>
                   <td>{tender.category ? labelOf(tender.category) : "Equipment unknown"}<small className="tender-context">{verificationLabel(tender.equipment_verification)}</small></td>
-                  <td>{tender.id}{tenderIsListingOnly(tender) ? <small className="tender-context">Provisional listing reference</small> : null}</td><td>{tender.buyer ?? "Buyer unknown"}</td>
-                  <td>{tender.institution ?? "Institution unknown"}</td><td>{tender.region ?? "Region unknown"}<small className="tender-context">{verificationLabel(tender.geography_verification)}</small></td><td>{tender.quantity ?? "Quantity unknown"}</td>
-                  <td>{tender.published ? formattedDate(tender.published) : "Publication date unknown"}</td><td>{displayedDeadline(tender)}
+                  <td className="cell-mono">{tender.id}{tenderIsListingOnly(tender) ? <small className="tender-context">Provisional listing reference</small> : null}</td><td>{tender.buyer ?? "Buyer unknown"}</td>
+                  <td>{tender.institution ?? "Institution unknown"}</td><td>{tender.region ?? "Region unknown"}<small className="tender-context">{verificationLabel(tender.geography_verification)}</small></td><td className="cell-numeric">{tender.quantity ?? "Quantity unknown"}</td>
+                  <td className="cell-tabular">{tender.published ? formattedDate(tender.published) : "Publication date unknown"}</td><td className="cell-tabular">{displayedDeadline(tender)}
                     {tender.submission_opens_at && (tender.buckets.includes("verified_upcoming") || tender.buckets.includes("published_upcoming")) ?
                       <small className="tender-context">Submissions open {submissionTime(tender.submission_opens_at)}{tender.submission_closes_at ?
                         ` · Published close ${submissionTime(tender.submission_closes_at)}` : ""}</small> : null}
-                    {deadlineNote(tender) ? <small className="tender-context">{deadlineNote(tender)}</small> : null}</td><td>{daysRemaining(tender)}</td>
-                  <td className="tender-verification-cell"><TenderLifecycle buckets={tender.buckets} /><TenderReasons reasons={tender.verification_reasons} compact /></td>
+                    {deadlineNote(tender) ? <small className="tender-context">{deadlineNote(tender)}</small> : null}</td><td className="cell-numeric">{daysRemaining(tender)}</td>
+                  <td className="tender-verification-cell"><TenderLifecycle buckets={tender.buckets} primaryDisposition={tender.primary_disposition} /><TenderReasons reasons={tender.verification_reasons} compact />{!tender.verification_reasons.length ? <DispositionExplanation explanation={tender.disposition_explanation} /> : null}</td>
                   <td>{tender.source}{safeSource(tender.url) ? <a className="text-link tender-official-link" href={safeSource(tender.url) ?? undefined} target="_blank" rel="noreferrer" aria-label={`Open official notice for ${tender.id}`}>Official notice <ArrowUpRight size={13} aria-hidden /></a> : <small className="tender-context">Official URL unavailable</small>}</td>
-                  <td>{tender.checked ? formattedDate(tender.checked) : "Pending official check"}</td>
+                  <td className="cell-tabular">{tender.checked ? formattedDate(tender.checked) : "Pending official check"}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -741,18 +878,76 @@ function DashboardOverview({ overview, health, scan, categories, regions, observ
 }) {
   const counts = overview?.counts;
   const buckets = overview?.buckets;
+  const dispositions = overview?.disposition_counts;
+  const discoveredTotal = buckets?.discovered;
+  const confirmedEquipment = overview?.confirmed_equipment ?? overview?.confirmed_relevant;
+  const targetRegionConfirmed = overview?.target_region_confirmed ?? (
+    overview?.tenders
+      ? overview.tenders.filter((tender) =>
+          tender.buckets.includes("discovered") && (
+            tender.target_region_confirmed ?? (
+              (tender.confirmed_equipment ?? tender.confirmed_relevant) && (tender.region_keys?.length ?? 0) > 0
+            )
+          ),
+        ).length
+      : null
+  );
+  const resolvedInventory = [
+    ["Outside Target Region", buckets?.outside_target ?? dispositions?.outside_target ?? null, tenderHref({ bucket: "outside_target" })],
+    ["Non-qualifying", buckets?.non_qualifying ?? dispositions?.non_qualifying ?? null, tenderHref({ bucket: "non_qualifying" })],
+    ["Reverse Auction", buckets?.reverse_auction ?? dispositions?.reverse_auction ?? null, tenderHref({ bucket: "reverse_auction" })],
+    ["Human Review", buckets?.human_review ?? dispositions?.human_review ?? null, tenderHref({ bucket: "human_review" })],
+    ["External Evidence", buckets?.external_blocked ?? dispositions?.external_blocked ?? null, tenderHref({ bucket: "external_blocked" })],
+    ["Expired", buckets?.expired ?? null, tenderHref({ bucket: "expired" })],
+    ["Cancelled / Withdrawn", buckets?.cancelled ?? null, tenderHref({ bucket: "cancelled" })],
+  ] as const;
+  const closingWatch = [
+    ["Closing within 24 hours", counts?.closing_24h, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_24h" })],
+    ["Closing within 3 days", counts?.closing_3, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_3" })],
+    ["Closing within 7 days", counts?.closing_7, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_7" })],
+    ["Closing within 14 days", counts?.closing_14, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_14" })],
+  ] as const;
+  const alertWatch = [
+    ["Extensions recorded", overview?.coverage?.recently_extended, CalendarClock, tenderHref({ bucket: "discovered", scope: "recently_extended" })],
+    ["Amendments awaiting review", overview?.coverage?.material_review, FileText, tenderHref({ bucket: "discovered", scope: "material_review" })],
+    ["Pending review", counts?.review, ClipboardCheck, "#review-queue"],
+    ["Observed source failures", failures, TriangleAlert, "#coverage"],
+    ["Reported CAPTCHA tasks", captcha, CircleHelp, "#assistance"],
+  ] as const;
   return (
     <>
-      <div className="metric-grid">
-        <Metric title="Discovered candidates" value={buckets?.discovered} icon={FileText} prominent unavailable={unavailable} detail="Unique tender records" to={tenderHref(defaultTenderSelection)} />
-        <Metric title="Confirmed relevant" value={overview?.confirmed_relevant} icon={CircleCheck} unavailable={unavailable} detail="Equipment verified" to={tenderHref({ bucket: "discovered", scope: "confirmed" })} />
-        <Metric title="Verified active" value={buckets?.verified_active} icon={ShieldCheck} unavailable={unavailable} detail="Equipment, region and active status verified" to={tenderHref({ bucket: "verified_active" })} />
-        <Metric title="Likely active" value={buckets?.likely_active} icon={CalendarClock} unavailable={unavailable} detail="Current listing evidence, verification pending" to={tenderHref({ bucket: "likely_active" })} />
-        <Metric title="Awaiting verification" value={buckets?.awaiting_verification} icon={ClipboardCheck} unavailable={unavailable} to={tenderHref({ bucket: "awaiting_verification" })} />
-        <Metric title="Deadline unknown" value={buckets?.deadline_unknown} icon={CircleHelp} unavailable={unavailable} to={tenderHref({ bucket: "deadline_unknown" })} />
-        <Metric title="Expired" value={buckets?.expired} icon={CalendarClock} unavailable={unavailable} to={tenderHref({ bucket: "expired" })} />
-        <Metric title="Recently discovered" value={overview?.coverage?.newly_discovered} icon={FileSearch} unavailable={unavailable} detail="Past seven days" to={tenderHref({ bucket: "discovered", scope: "recently_discovered" })} />
-      </div>
+      <section className="kpi-overview" aria-label="Tender metrics">
+        <div className="kpi-group">
+          <p className="kpi-group-label">Procurement Opportunities &amp; Discovery</p>
+          <div className="metric-grid">
+            <Metric title="Discovered candidates" value={discoveredTotal} icon={FileText} prominent unavailable={unavailable} detail="Unique canonical tender records" to={tenderHref(defaultTenderSelection)} />
+            <Metric title="Confirmed Equipment" value={confirmedEquipment} icon={CircleCheck} unavailable={unavailable} detail={discoveredTotal != null ? `of ${count(discoveredTotal)} discovered · all regions` : "Qualifying equipment verified"} to={tenderHref({ bucket: "discovered", scope: "confirmed" })} />
+            <Metric title="Verified active" value={buckets?.verified_active} icon={ShieldCheck} unavailable={unavailable} detail={targetRegionConfirmed != null ? `${count(targetRegionConfirmed)} target-region confirmed` : "Equipment, region and active status verified"} to={tenderHref({ bucket: "verified_active" })} />
+            <Metric title="Likely active" value={buckets?.likely_active} icon={CalendarClock} unavailable={unavailable} detail="Current listing evidence, verification pending" to={tenderHref({ bucket: "likely_active" })} />
+          </div>
+        </div>
+        <div className="kpi-group">
+          <p className="kpi-group-label">Verification Workload &amp; Discovery Metrics</p>
+          <div className="metric-strip">
+            <Metric title="Awaiting verification" value={buckets?.awaiting_verification} icon={ClipboardCheck} compact unavailable={unavailable} detail="Unresolved official evidence. See Verification Workspace for eligible work." to={tenderHref({ bucket: "awaiting_verification" })} />
+            <Metric title="Target-Region Confirmed" value={targetRegionConfirmed} icon={MapPin} compact unavailable={unavailable} detail={confirmedEquipment != null ? `of ${count(confirmedEquipment)} confirmed equipment` : "Equipment + target delivery"} to={tenderHref({ bucket: "discovered", scope: "target_confirmed" })} />
+            <Metric title="Deadline unknown" value={buckets?.deadline_unknown} icon={CircleHelp} compact unavailable={unavailable} detail="Overlapping date-less records" to={tenderHref({ bucket: "deadline_unknown" })} />
+            <Metric title="Recently discovered" value={overview?.coverage?.newly_discovered} icon={FileSearch} compact unavailable={unavailable} detail="Past seven days" to={tenderHref({ bucket: "discovered", scope: "recently_discovered" })} />
+          </div>
+        </div>
+        <div className="kpi-group">
+          <p className="kpi-group-label">Resolved Inventory &amp; Hold Dispositions</p>
+          <div className="disposition-summary-strip" aria-label="Resolved inventory and holds">
+            {resolvedInventory.map(([label, value, href]) => (
+              value == null ? (
+                <span key={label} className="disposition-pill"><span>{label}</span><strong aria-label="Count unavailable">—</strong></span>
+              ) : (
+                <a key={label} href={href} className="disposition-pill"><span>{label}</span><strong>{count(value)}</strong></a>
+              )
+            ))}
+          </div>
+        </div>
+      </section>
 
       <div className="scan-strip">
         <span className="scan-icon"><Radar size={20} strokeWidth={1.65} aria-hidden /></span>
@@ -768,24 +963,27 @@ function DashboardOverview({ overview, health, scan, categories, regions, observ
       </div>
 
       <Panel title="Watchlist" subtitle="Upcoming deadlines, recent changes and source access">
-        <div className="watch-grid">
-          {([
-            ["Closing within 24 hours", counts?.closing_24h, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_24h" })],
-            ["Closing within 3 days", counts?.closing_3, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_3" })],
-            ["Closing within 7 days", counts?.closing_7, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_7" })],
-            ["Closing within 14 days", counts?.closing_14, CalendarClock, tenderHref({ bucket: "verified_active", scope: "closing_14" })],
-            ["Extensions recorded", overview?.coverage?.recently_extended, CalendarClock, tenderHref({ bucket: "discovered", scope: "recently_extended" })],
-            ["Amendments awaiting review", overview?.coverage?.material_review, FileText, tenderHref({ bucket: "discovered", scope: "material_review" })],
-            ["Pending review", counts?.review, ClipboardCheck, "#review-queue"],
-            ["Observed source failures", failures, TriangleAlert, "#coverage"],
-            ["Reported CAPTCHA tasks", captcha, CircleHelp, "#assistance"],
-          ] as const).map(([label, value, Icon, href]) =>
-            <div key={label}><span><Icon size={15} aria-hidden />{label}</span>
-              {value == null ? <strong aria-label="Count unavailable">—</strong> : <a href={href} aria-label={`${label}, ${count(value)}`}><strong>{count(value)}</strong></a>}
-            </div>,
-          )}
+        <div className="watch-section">
+          <h3 className="watch-section-title">Closing soon</h3>
+          <div className="watch-grid watch-grid-4">
+            {closingWatch.map(([label, value, Icon, href]) => (
+              <div key={label}><span><Icon size={15} aria-hidden />{label}</span>
+                {value == null ? <strong aria-label="Count unavailable">—</strong> : <a href={href} aria-label={`${label}, ${count(value)}`}><strong>{count(value)}</strong></a>}
+              </div>
+            ))}
+          </div>
         </div>
-        {overview?.coverage ? <dl className="scan-facts">
+        <div className="watch-section">
+          <h3 className="watch-section-title">Changes &amp; source alerts</h3>
+          <div className="watch-grid watch-grid-5">
+            {alertWatch.map(([label, value, Icon, href]) => (
+              <div key={label}><span><Icon size={15} aria-hidden />{label}</span>
+                {value == null ? <strong aria-label="Count unavailable">—</strong> : <a href={href} aria-label={`${label}, ${count(value)}`}><strong>{count(value)}</strong></a>}
+              </div>
+            ))}
+          </div>
+        </div>
+        {overview?.coverage ? <dl className="scan-facts watch-meta">
           <div><dt>Last completed scan</dt><dd>{overview.coverage.last_successful_scan ? submissionTime(overview.coverage.last_successful_scan) : "Unavailable"}</dd></div>
           <div><dt>Latest active tender check</dt><dd>{overview.coverage.last_official_verification ? submissionTime(overview.coverage.last_official_verification) : "Unavailable"}</dd></div>
           <div><dt>Scan schedule</dt><dd>{overview.coverage.scan_schedule ? <TextLink to="settings">{labelOf(overview.coverage.scan_schedule)}</TextLink> : "Unavailable"}</dd></div>
@@ -801,6 +999,50 @@ function DashboardOverview({ overview, health, scan, categories, regions, observ
         </Panel>
       </div>
     </>
+  );
+}
+
+type AssistanceDiagnostics = {
+  workflow_validation_status: string;
+  live_session_validation_status: string;
+  session_continuation_supported: boolean;
+  independent_source_isolation: boolean;
+  healthy_sources_continue: boolean;
+  live_captcha_events_recorded: number;
+  blocked_captcha_hosts: string[];
+  latest_scan_status: string | null;
+  completed_healthy_sources: number;
+  continuing_healthy_sources: number;
+  summary: string;
+};
+
+function AssistanceWorkflowDiagnostics() {
+  const [diag, setDiag] = useState<AssistanceDiagnostics | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/backend/assistance", { cache: "no-store", signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { workflow_diagnostics?: AssistanceDiagnostics } | null) => {
+        if (!controller.signal.aborted && data?.workflow_diagnostics) setDiag(data.workflow_diagnostics);
+      })
+      .catch(() => { /* Primary CAPTCHA panel handles API errors. */ });
+    return () => controller.abort();
+  }, []);
+  if (!diag) return null;
+  return (
+    <Panel title="CAPTCHA workflow &amp; source isolation" subtitle="Distinction between automated fixture verification and live portal sessions.">
+      <div className="scan-body">
+        <p>{diag.summary}</p>
+        <dl className="scan-facts" aria-label="CAPTCHA workflow diagnostics">
+          <div><dt>Workflow verification</dt><dd>Fixture-tested ({labelOf(diag.workflow_validation_status)})</dd></div>
+          <div><dt>Live session validation</dt><dd>{diag.live_session_validation_status === "no_live_captcha_observed" ? "No live CAPTCHA observed (not live-session validated)" : "Live CAPTCHA observed · manual portal handling only"}</dd></div>
+          <div><dt>Browser session continuation</dt><dd>{diag.session_continuation_supported ? "Supported" : "Not performed (manual download &amp; import only)"}</dd></div>
+          <div><dt>Independent healthy sources</dt><dd>{diag.healthy_sources_continue ? `Continue automatically (${count(diag.completed_healthy_sources)} completed in latest scan)` : "Paused"}</dd></div>
+          <div><dt>Recorded CAPTCHA tasks</dt><dd>{count(diag.live_captcha_events_recorded)}</dd></div>
+          <div><dt>CAPTCHA-held hosts</dt><dd>{diag.blocked_captcha_hosts.length ? diag.blocked_captcha_hosts.join(", ") : "None"}</dd></div>
+        </dl>
+      </div>
+    </Panel>
   );
 }
 
@@ -890,6 +1132,15 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [overview, loading, refresh]);
 
+  useEffect(() => {
+    if (!mobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobile(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobile]);
+
   function changeTheme(value: string) {
     setTheme(value);
     if (value === "system") delete document.documentElement.dataset.theme;
@@ -924,7 +1175,7 @@ export default function Home() {
       ["failed", "error", "unavailable", "blocked", "blocked_captcha", "rate_limited", "access_denied"].includes(keyOf(source.status)),
     )),
   };
-  const jobs = (view === "review-queue" || view === "scan-monitor") ? <Panel title="Tender verification">
+  const jobs = (view === "review-queue" || view === "scan-monitor") ? <Panel title="Verification Workspace" subtitle="Prioritized automatic verification queue, batch scopes and operator controls">
     <VerificationJobs tenderLabels={new Map(tenders.flatMap((tender) => tender.key ? [[tender.key, tender.title] as const] : []))} onFinished={refresh} />
   </Panel> : null;
 
@@ -946,7 +1197,7 @@ export default function Home() {
       content = <><CoverageMatrix /><SourceRecovery workspace={scanWorkspace} sources={sources} observedSources={observedSources} /><SourceRequirements /></>;
       break;
     case "assistance":
-      content = <ScanAssistance />;
+      content = <><ScanAssistance /><AssistanceWorkflowDiagnostics /></>;
       break;
     case "activity":
       content = <ScanTimeline scan={scanWorkspace.scan} />;
@@ -976,79 +1227,79 @@ export default function Home() {
   }
 
   return (
-    <div className="dashboard">
+    <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
-      {mobile ? <button type="button" className="sidebar-overlay" aria-label="Close navigation" onClick={() => setMobile(false)} /> : null}
-      <aside className={`sidebar ${mobile ? "sidebar-open" : ""}`} id="workspace-navigation">
-        <a className="wordmark" href="#overview" onClick={() => setMobile(false)}>
-          <span className="mark"><HeartPulse size={23} strokeWidth={1.8} aria-hidden /></span>
-          <span><strong>CriticalCare</strong><small>Tender Intelligence</small></span>
-        </a>
-        <nav aria-label="Workspace navigation">
-          {["Workspace", "Intelligence", "Preferences"].map((group) => (
-            <div className="nav-group" key={group}>
-              <p>{group}</p>
-              {navigation.filter((item) => item.group === group).map(({ key, label, icon: Icon }) => (
-                <a key={key} href={`#${key}`} aria-current={view === key ? "page" : undefined} onClick={() => setMobile(false)}>
-                  <Icon size={17} strokeWidth={1.7} aria-hidden /><span>{label}</span>
-                </a>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-foot"><span><ShieldCheck size={17} strokeWidth={1.7} aria-hidden /></span><div><strong>Local workspace</strong><small>macOS · Loopback only</small></div></div>
-      </aside>
-
-      <div className="workspace">
-        <header className="topbar">
-          <div className="topbar-location">
-            <button type="button" className="icon-button menu-button" aria-expanded={mobile} aria-controls="workspace-navigation" aria-label={mobile ? "Close navigation" : "Open navigation"} onClick={() => setMobile(!mobile)}>
-              {mobile ? <X size={21} /> : <Menu size={21} />}
-            </button>
-            <span className="crumb-group">{current.group}</span><span className="crumb-separator">/</span><span className="crumb-current">{current.label}</span>
-          </div>
-          <div className="topbar-actions">
-            <Badge tone={readinessTone}>{status}</Badge>
-            <button type="button" className="icon-button theme-button" aria-label="Toggle light and dark theme" onClick={() => changeTheme(getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark")}>
-              <Moon className="moon" size={18} aria-hidden /><Sun className="sun" size={18} aria-hidden />
-            </button>
-          </div>
-        </header>
-
-        <main className="workspace-content" id="main-content" tabIndex={-1} ref={mainRef}>
-          <div className="page-heading">
-            <div><h1>{current.label}</h1><p>{subtitles[view]}</p></div>
-            <div className="page-actions">
-              {lastChecked ? <span className="last-checked">Checked {timeFormat.format(new Date(lastChecked))} IST</span> : null}
-              <button type="button" className="button refresh-button" disabled={loading} onClick={() => { void refresh(); void scanWorkspace.refresh(); }}>
-                <RefreshCw size={16} className={loading ? "spinning" : ""} aria-hidden />{loading ? "Checking…" : "Refresh"}
+      {mobile ? <button type="button" className="nav-overlay" aria-hidden="true" tabIndex={-1} onClick={() => setMobile(false)} /> : null}
+      <header className="top-header">
+        <div className="top-bar-row">
+          <div className="top-bar-inner">
+            <a className="wordmark" href="#overview" onClick={() => setMobile(false)}>
+              <span className="mark"><HeartPulse size={20} strokeWidth={1.85} aria-hidden /></span>
+              <span className="wordmark-text"><strong>CriticalCare</strong><small>Tender Intelligence</small></span>
+            </a>
+            <div className="top-bar-utilities">
+              <span className="local-pill"><ShieldCheck size={14} strokeWidth={1.8} aria-hidden />Local · macOS</span>
+              <Badge tone={readinessTone}>{status}</Badge>
+              <button type="button" className="icon-button theme-button" aria-label="Toggle light and dark theme" onClick={() => changeTheme(getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark")}>
+                <Moon className="moon" size={17} aria-hidden /><Sun className="sun" size={17} aria-hidden />
+              </button>
+              <button type="button" className="icon-button menu-button" aria-expanded={mobile} aria-controls="workspace-navigation" aria-label={mobile ? "Close navigation" : "Open navigation"} onClick={() => setMobile(!mobile)}>
+                {mobile ? <X size={20} /> : <Menu size={20} />}
               </button>
             </div>
           </div>
-
-          {healthError || overviewError || health?.status === "degraded" ? (
-            <div className="readiness-alert" role="status">
-              <span className="alert-icon"><TriangleAlert size={20} strokeWidth={1.7} aria-hidden /></span>
-              <div><strong>{healthError ? "Local backend is unreachable" : overviewError ? "Tender data could not be refreshed" : "Some local services need attention"}</strong>
-                <p>{healthError ? "Run start.command from the project folder, then refresh this page." : overviewError ? "Check the local API and database readiness, then refresh." : health?.checks.find((check) => ["failed", "warning", "waiting"].includes(check.status))?.detail ?? "Open Settings to inspect local service checks."}{(healthError || overviewError) && overview ? " Counts are from the last available response." : ""}</p>
+        </div>
+        <nav id="workspace-navigation" aria-label="Workspace navigation" className={`top-nav ${mobile ? "top-nav-open" : ""}`}>
+          <div className="top-nav-inner">
+            {["Workspace", "Intelligence", "Preferences"].map((group) => (
+              <div className="top-nav-group" key={group}>
+                <p className="top-nav-group-label">{group}</p>
+                <div className="top-nav-links">
+                  {navigation.filter((item) => item.group === group).map(({ key, label, icon: Icon }) => (
+                    <a key={key} href={`#${key}`} aria-current={view === key ? "page" : undefined} onClick={() => setMobile(false)}>
+                      <Icon size={15} strokeWidth={1.75} aria-hidden /><span>{label}</span>
+                    </a>
+                  ))}
+                </div>
               </div>
-              {view !== "settings" ? <TextLink to="settings">Check readiness</TextLink> : null}
-            </div>
-          ) : null}
-
-          <div className="page-content" id={view}>
-            {overview || view === "tenders" || view === "review-queue" ? content : (
-              <Panel title={loading ? "Starting CriticalCare" : "Local service readiness"}>
-                <ul className="checks">
-                  <li><div><strong>Next.js frontend</strong><p>This local dashboard loaded.</p></div><Badge tone="ok">Ready</Badge></li>
-                </ul>
-                <SystemChecks health={health} />
-              </Panel>
-            )}
+            ))}
           </div>
-          <footer className="page-footer"><span><CircleCheck size={15} strokeWidth={1.7} aria-hidden /> Official-source data when verified</span><TextLink to="coverage">Coverage and recovery</TextLink></footer>
-        </main>
-      </div>
+        </nav>
+      </header>
+
+      <main className="workspace-content" id="main-content" tabIndex={-1} ref={mainRef}>
+        <div className="page-heading">
+          <div><h1>{current.label}</h1><p>{subtitles[view]}</p></div>
+          <div className="page-actions">
+            {lastChecked ? <span className="last-checked">Checked {timeFormat.format(new Date(lastChecked))} IST</span> : null}
+            <button type="button" className="button refresh-button" disabled={loading} onClick={() => { void refresh(); void scanWorkspace.refresh(); }}>
+              <RefreshCw size={16} className={loading ? "spinning" : ""} aria-hidden />{loading ? "Checking…" : "Refresh"}
+            </button>
+          </div>
+        </div>
+
+        {healthError || overviewError || health?.status === "degraded" ? (
+          <div className="readiness-alert" role="status">
+            <span className="alert-icon"><TriangleAlert size={20} strokeWidth={1.7} aria-hidden /></span>
+            <div><strong>{healthError ? "Local backend is unreachable" : overviewError ? "Tender data could not be refreshed" : "Some local services need attention"}</strong>
+              <p>{healthError ? "Run start.command from the project folder, then refresh this page." : overviewError ? "Check the local API and database readiness, then refresh." : health?.checks.find((check) => ["failed", "warning", "waiting"].includes(check.status))?.detail ?? "Open Settings to inspect local service checks."}{(healthError || overviewError) && overview ? " Counts are from the last available response." : ""}</p>
+            </div>
+            {view !== "settings" ? <TextLink to="settings">Check readiness</TextLink> : null}
+          </div>
+        ) : null}
+
+        <div className="page-content" id={view}>
+          {overview || view === "tenders" || view === "review-queue" ? content : (
+            <Panel title={loading ? "Starting CriticalCare" : "Local service readiness"}>
+              <ul className="checks">
+                <li><div><strong>Next.js frontend</strong><p>This local dashboard loaded.</p></div><Badge tone="ok">Ready</Badge></li>
+              </ul>
+              <SystemChecks health={health} />
+            </Panel>
+          )}
+        </div>
+        <footer className="page-footer"><span><CircleCheck size={15} strokeWidth={1.7} aria-hidden /> Official-source data when verified</span><TextLink to="coverage">Coverage and recovery</TextLink></footer>
+      </main>
     </div>
   );
 }

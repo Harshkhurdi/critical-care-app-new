@@ -10,8 +10,8 @@ fi
 take_service_lock
 ensure_no_pending_reset
 echo "Starting the local web and API so readiness can be displayed"
-start_service web 3000 node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
-start_service backend 8765 .venv/bin/uvicorn critical_app.main:app --host 127.0.0.1 --port 8765
+start_service web "$WEB_PORT" node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$WEB_PORT"
+start_service backend "$API_PORT" .venv/bin/python -m uvicorn critical_app.main:app --host 127.0.0.1 --port "$API_PORT"
 wait_for_http "$WEB_URL/"
 if [[ "${1:-}" != --no-open ]]; then
   open "$WEB_URL"

@@ -1,11 +1,13 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
+import re
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 from sqlalchemy import Connection, text
 
+from critical_app.auto_verify_sources import AUTOMATIC_SOURCES
 from critical_app.gte_deadlines import gte_deadline_conflicts
 
 
@@ -35,6 +37,14 @@ class Source(BaseModel):
     detail: str
 
 
+class TenderDimensions(BaseModel):
+    equipment: str
+    geography: str
+    lifecycle: str
+    workflow: str
+    legal: str
+
+
 class Tender(BaseModel):
     key: UUID
     id: str
@@ -53,6 +63,9 @@ class Tender(BaseModel):
     region: str | None
     category: str | None
     status: str
+    primary_disposition: str
+    dimensions: TenderDimensions
+    secondary_badges: list[str]
     listing_reference_only: bool
     synthesized_title: bool
     deadline_date: date | None
@@ -69,6 +82,8 @@ class Tender(BaseModel):
     recently_discovered: bool
     recently_extended: bool
     confirmed_relevant: bool
+    confirmed_equipment: bool
+    target_region_confirmed: bool
     candidate_category_keys: list[str]
     confirmed_category_keys: list[str]
     region_keys: list[str]
@@ -79,6 +94,8 @@ class Tender(BaseModel):
     closing_14: bool
     material_review: bool = False
     review_under: UUID | None = None
+    watchlist_buyer: str | None = None
+    disposition_explanation: str = ""
 
 
 class Coverage(BaseModel):
@@ -101,14 +118,382 @@ class Overview(BaseModel):
     tenders: list[Tender]
     coverage: Coverage
     buckets: dict[str, int]
+    disposition_counts: dict[str, int]
     confirmed_relevant: int
+    confirmed_equipment: int
+    target_region_confirmed: int
 
 
 IST = ZoneInfo("Asia/Kolkata")
-REGISTER_BUCKETS = (
-    "discovered", "verified_active", "verified_upcoming", "published_upcoming", "likely_active", "awaiting_verification",
-    "deadline_unknown", "expired", "cancelled", "excluded",
+PRIMARY_DISPOSITIONS = (
+    "verified_active",
+    "verified_upcoming",
+    "published_upcoming",
+    "likely_active",
+    "cancelled",
+    "expired",
+    "reverse_auction",
+    "outside_target",
+    "non_qualifying",
+    "human_review",
+    "buyer_clarification",
+    "external_blocked",
+    "awaiting_verification",
 )
+REGISTER_BUCKETS = (
+    "discovered",
+    *PRIMARY_DISPOSITIONS,
+    "excluded",
+    "deadline_unknown",
+    "recently_discovered",
+)
+HUMAN_REVIEW_CODES = frozenset({
+    "MATERIAL_AMENDMENT_REVIEW",
+    "AMENDMENT_REVIEW",
+    "FIELD_CONFLICT",
+    "IDENTITY_MISMATCH",
+    "IDENTITY_UNCONFIRMED",
+    "DUPLICATE_REFERENCE",
+    "TERMINAL_STATUS_UNRESOLVED",
+    "EXTRACTION_FAILED",
+})
+EXTERNAL_BLOCK_CODES = frozenset({
+    "CAPTCHA_REQUIRED",
+    "AUTH_REQUIRED",
+    "ACCESS_DENIED",
+    "ROBOTS_DISALLOWED",
+    "ROBOTS_UNVERIFIED",
+    "REDIRECT_DISALLOWED",
+    "INSTITUTION_EXCLUDED",
+    "EXCLUDED",
+    "UNSUPPORTED_ROUTE",
+})
+DISABLED_OR_MANUAL_SOURCE_STATUSES = frozenset({
+    "manual_only",
+    "permission_required",
+    "temporarily_unavailable",
+    "user_disabled",
+})
+RA_URL_PATTERN = re.compile(
+    r"^https://bidplus\.gem\.gov\.in/(?:showradocumentPdf|showdirectradocumentPdf)/"
+)
+
+# Canonical target-region and national institutional buyers with search aliases.
+# Used strictly for search alias expansion and watchlist visibility (never weakens
+# equipment, delivery geography, or legal verification gates).
+INSTITUTION_WATCHLIST: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    # Punjab
+    ("PHSC Punjab", "punjab", ("phsc", "punjab health systems corporation")),
+    ("AIIMS Bathinda", "punjab", ("aiims bathinda", "all india institute of medical sciences bathinda")),
+    ("AIMS Mohali", "punjab", ("aims mohali", "ambedkar state institute of medical sciences", "b. r. ambedkar state institute")),
+    ("PILBS Mohali", "punjab", ("pilbs", "punjab institute of liver and biliary sciences")),
+    ("GMC Patiala", "punjab", ("gmc patiala", "government medical college patiala", "rajindra hospital")),
+    ("GMC Amritsar", "punjab", ("gmc amritsar", "government medical college amritsar", "guru nanak dev hospital", "gndh")),
+    ("BFUHS / GGSMCH Faridkot", "punjab", ("bfuhs", "ggsmch", "baba farid university of health sciences", "guru gobind singh medical college")),
+    ("HBCH Mullanpur / Sangrur", "punjab", ("hbch", "homi bhabha cancer hospital", "mullanpur", "sangrur cancer")),
+    ("PGIMER Sangrur", "punjab", ("pgimer sangrur", "pgi satellite centre sangrur")),
+    ("ESIC Ludhiana", "punjab", ("esic ludhiana", "esic model hospital ludhiana")),
+    ("BBMB Nangal", "punjab", ("bbmb", "bhakra beas management board")),
+    # Chandigarh UT
+    ("PGIMER Chandigarh", "chandigarh", ("pgimer", "pgi chandigarh", "postgraduate institute of medical education and research")),
+    ("GMCH-32 Chandigarh", "chandigarh", ("gmch-32", "gmch 32", "gmch chandigarh", "government medical college and hospital sector 32")),
+    ("GMSH-16 Chandigarh", "chandigarh", ("gmsh-16", "gmsh 16", "multi specialty hospital sector 16")),
+    # Haryana
+    ("HMSCL Haryana", "haryana", ("hmscl", "haryana medical services corporation")),
+    ("PGIMS Rohtak / UHSR", "haryana", ("pgims", "pgims rohtak", "uhsr", "pandit bhagwat dayal sharma", "university of health sciences rohtak")),
+    ("MAMC Agroha", "haryana", ("mamc agroha", "maharaja agrasen medical college agroha")),
+    ("KCGMC Karnal", "haryana", ("kcgmc", "kalpana chawla government medical college")),
+    ("BPS GMC Khanpur", "haryana", ("bps gmc", "bhagat phool singh government medical college", "khanpur kalan")),
+    ("NCI AIIMS Jhajjar", "haryana", ("nci jhajjar", "aiims jhajjar", "national cancer institute jhajjar")),
+    ("ESIC Faridabad / Gurugram", "haryana", ("esic faridabad", "esic gurugram", "esic manesar", "esic medical college faridabad")),
+    ("SHKM GMC Nalhar", "haryana", ("shkm", "shaheed hasan khan mewati", "gmc mewat", "nalhar")),
+    # Himachal Pradesh
+    ("HPMSCL Himachal", "himachal-pradesh", ("hpmscl", "himachal pradesh medical services corporation")),
+    ("AIIMS Bilaspur", "himachal-pradesh", ("aiims bilaspur", "all india institute of medical sciences bilaspur")),
+    ("IGMC Shimla", "himachal-pradesh", ("igmc", "igmc shimla", "indira gandhi medical college shimla")),
+    ("AIMSS Chamiana", "himachal-pradesh", ("aimss", "chamiana", "atal institute of medical super specialities")),
+    ("RPGMC Tanda", "himachal-pradesh", ("rpgmc", "tanda", "rajendra prasad government medical college")),
+    ("SLBSGMCH Nerchowk", "himachal-pradesh", ("slbsgmch", "slbsgmc", "nerchowk", "lal bahadur shastri government medical college")),
+    ("GMC Chamba", "himachal-pradesh", ("gmc chamba", "gmcc", "jawahar lal nehru government medical college chamba")),
+    ("GMC Hamirpur", "himachal-pradesh", ("gmc hamirpur", "radhakrishnan government medical college")),
+    ("GMC Nahan", "himachal-pradesh", ("gmc nahan", "ysp gmc", "y.s. parmar government medical college")),
+    # Jammu & Kashmir
+    ("JKMSCL", "jammu-and-kashmir", ("jkmscl", "jammu and kashmir medical supplies corporation")),
+    ("SKIMS Soura", "jammu-and-kashmir", ("skims", "skims soura", "sher-i-kashmir institute of medical sciences")),
+    ("AIIMS Vijaypur Jammu", "jammu-and-kashmir", ("aiims vijaypur", "aiims jammu", "all india institute of medical sciences vijaypur", "all india institute of medical sciences jammu")),
+    ("GMC Jammu", "jammu-and-kashmir", ("gmc jammu", "government medical college jammu")),
+    ("GMC Srinagar", "jammu-and-kashmir", ("gmc srinagar", "government medical college srinagar")),
+    # Uttarakhand
+    ("AIIMS Rishikesh", "uttarakhand", ("aiims rishikesh", "all india institute of medical sciences rishikesh")),
+    ("AIIMS Kichha", "uttarakhand", ("aiims kichha", "satellite centre kichha", "kichha", "udham singh nagar")),
+    ("GDMC Dehradun", "uttarakhand", ("gdmc", "gdmc dehradun", "government doon medical college")),
+    ("GMC Haldwani", "uttarakhand", ("gmc haldwani", "government medical college haldwani")),
+    ("GMC Srinagar Garhwal", "uttarakhand", ("vcsggmc", "veer chandra singh garhwali", "gmc srinagar garhwal")),
+    ("NHM Uttarakhand", "uttarakhand", ("nhm uttarakhand", "national health mission uttarakhand")),
+    # National procurement agencies
+    ("HLL Lifecare", "national", ("hll", "hll lifecare")),
+    ("HITES", "national", ("hites", "hll infra tech services")),
+    ("Tata Memorial Centre", "national", ("tmc", "tata memorial centre", "tata memorial hospital")),
+    ("ESIC", "national", ("esic", "employees state insurance corporation")),
+    ("AFMS / Defence", "national", ("afms", "armed forces medical services", "command hospital", "military hospital")),
+    ("Indian Railways / IREPS", "national", ("ireps", "indian railways", "northern railway hospital")),
+)
+
+_ALIAS_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _alias_pattern(alias: str) -> re.Pattern[str]:
+    compiled = _ALIAS_BOUNDARY_CACHE.get(alias)
+    if compiled is None:
+        compiled = re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", re.IGNORECASE)
+        _ALIAS_BOUNDARY_CACHE[alias] = compiled
+    return compiled
+
+
+def match_watchlist_institution(*texts: str | None) -> str | None:
+    combined = " ".join(part.strip() for part in texts if isinstance(part, str) and part.strip())
+    if not combined:
+        return None
+    try:
+        from critical_app import buyer_watchlist as _bw  # type: ignore[import-not-found]
+        matcher = getattr(_bw, "match_watchlist_buyer", None)
+        if callable(matcher):
+            match = matcher(combined)
+            if isinstance(match, dict):
+                label = match.get("canonical_name") or match.get("name") or match.get("buyer")
+                if isinstance(label, str) and label.strip():
+                    return label.strip()
+            elif isinstance(match, str) and match.strip():
+                return match.strip()
+    except ImportError:
+        pass
+    for canonical, _region, aliases in INSTITUTION_WATCHLIST:
+        for alias in aliases:
+            if _alias_pattern(alias).search(combined):
+                return canonical
+    return None
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _watchlist_alias_groups() -> list[tuple[str, tuple[str, ...]]]:
+    groups: list[tuple[str, tuple[str, ...]]] = []
+    try:
+        from critical_app import buyer_watchlist as _bw  # type: ignore[import-not-found]
+        buyers = getattr(_bw, "WATCHLIST_BUYERS", None)
+        if buyers:
+            for buyer in buyers:
+                forms = tuple(dict.fromkeys(
+                    form.strip().lower()
+                    for form in (
+                        getattr(buyer, "canonical_name", ""),
+                        getattr(buyer, "official_name", ""),
+                        getattr(buyer, "short_name", ""),
+                        *(getattr(buyer, "aliases", ()) or ()),
+                    )
+                    if isinstance(form, str) and len(form.strip()) >= 3
+                ))
+                if forms:
+                    groups.append((getattr(buyer, "canonical_name", forms[0]), forms))
+    except ImportError:
+        pass
+    for canonical, _region, aliases in INSTITUTION_WATCHLIST:
+        forms = tuple(dict.fromkeys(
+            form.strip().lower()
+            for form in (canonical, *aliases)
+            if len(form.strip()) >= 3
+        ))
+        if forms:
+            groups.append((canonical, forms))
+    return groups
+
+
+def expand_search_aliases(query: str) -> tuple[list[str], list[str]]:
+    """Return (alias_like_patterns, remaining_term_patterns) when query references a known institution alias."""
+    normalized = re.sub(r"\s+", " ", query.strip()).lower()
+    if not normalized:
+        return [], []
+    matched_aliases: list[str] = []
+    remaining = normalized
+    for _canonical, all_forms in _watchlist_alias_groups():
+        hit = next((form for form in sorted(all_forms, key=len, reverse=True) if _alias_pattern(form).search(remaining)), None)
+        if hit:
+            for form in all_forms:
+                if len(form) >= 3:
+                    matched_aliases.append(f"%{_escape_like(form)}%")
+            remaining = _alias_pattern(hit).sub(" ", remaining)
+            break
+    extra_terms = [
+        f"%{_escape_like(tok)}%"
+        for tok in re.split(r"\s+", remaining.strip())
+        if len(tok) >= 2
+    ]
+    return list(dict.fromkeys(matched_aliases)), list(dict.fromkeys(extra_terms))
+
+
+def build_disposition_explanation(
+    primary_disposition: str,
+    *,
+    source_disabled: bool = False,
+) -> str:
+    if primary_disposition == "verified_active":
+        return "Included as Verified Active: confirmed qualifying critical-care equipment, verified target-region delivery, and fresh official open status."
+    if primary_disposition == "verified_upcoming":
+        return "Included as Verified Upcoming: confirmed qualifying equipment and target-region delivery for a published future submission window."
+    if primary_disposition == "published_upcoming":
+        return "Published future submission window recorded; official document and amendment verification remain pending."
+    if primary_disposition == "likely_active":
+        return "Likely Active from current official listing evidence; full equipment, delivery, or legal verification is still pending."
+    if primary_disposition == "cancelled":
+        return "Excluded from active opportunities: official notice confirms this procurement was cancelled or withdrawn."
+    if primary_disposition == "expired":
+        return "Closed: the verified or recorded official submission deadline has passed."
+    if primary_disposition == "reverse_auction":
+        return "Reverse auction stage: bid-to-RA progression and supplier eligibility require separate verification."
+    if primary_disposition == "outside_target":
+        return "Excluded from target scope: official consignee delivery evidence is outside the six target regions."
+    if primary_disposition == "non_qualifying":
+        return "Excluded from equipment scope: complete official BOQ and bid original established no qualifying critical-care equipment."
+    if primary_disposition == "human_review":
+        return "Held for human review: conflicting official dates, unresolved amendments, or ambiguous evidence require operator inspection."
+    if primary_disposition == "buyer_clarification":
+        return "Held for buyer clarification: published superseding terms or corrigendum conflicts await clarification from the buyer."
+    if primary_disposition == "external_blocked":
+        if source_disabled:
+            return "Blocked by policy: source connector is disabled by user policy; automatic verification is paused."
+        return "Blocked by external portal access: CAPTCHA, authentication, robots policy, or manual-only route prevents automatic retrieval."
+    if primary_disposition == "excluded":
+        return "Excluded from active tracking by operator review decision."
+    return "Awaiting verification: official document, equipment, delivery region, or status checks are not yet complete."
+
+
+def search_tenders_rich(conn: Connection, query: str, *, limit: int = 500) -> list[UUID]:
+    """Search across exact IDs (ranked first), titles, buyers, institution aliases, equipment, BOQs, and documents."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    like_q = f"%{_escape_like(cleaned)}%"
+    tokens = [tok for tok in re.split(r"\s+", cleaned) if tok]
+    term_patterns = [f"%{_escape_like(tok)}%" for tok in tokens]
+    alias_patterns, extra_term_patterns = expand_search_aliases(cleaned)
+
+    conn.exec_driver_sql("SET LOCAL pg_trgm.similarity_threshold = 0.45")
+    return list(conn.execute(text(r"""
+        WITH corpus AS (
+            SELECT
+                t.id,
+                t.title,
+                t.buyer,
+                t.consignee,
+                t.deadline,
+                (
+                    lower(coalesce(t.verified_reference, '')) = lower(:q)
+                    OR lower(t.official_id) = lower(:q)
+                ) AS exact_id_match,
+                (
+                    lower(coalesce(t.verified_reference, '')) LIKE lower(:like_q) ESCAPE '\'
+                    OR lower(t.official_id) LIKE lower(:like_q) ESCAPE '\'
+                ) AS partial_id_match,
+                (
+                    coalesce(t.title, '') || ' ' ||
+                    coalesce(t.official_id, '') || ' ' ||
+                    coalesce(t.verified_reference, '') || ' ' ||
+                    coalesce(t.buyer, '') || ' ' ||
+                    coalesce(t.consignee, '') || ' ' ||
+                    coalesce(s.name, '') || ' ' ||
+                    coalesce(s.key, '') || ' ' ||
+                    coalesce((
+                        SELECT string_agg(r.label, ' ')
+                        FROM current_tender_regions tr JOIN regions r ON r.key = tr.region_key
+                        WHERE tr.tender_id = t.id
+                    ), '') || ' ' ||
+                    coalesce((
+                        SELECT string_agg(
+                            coalesce(i.description, '') || ' ' || coalesce(i.evidence, '') || ' ' || coalesce(c.label, ''),
+                            ' '
+                        )
+                        FROM tender_items i LEFT JOIN categories c ON c.key = i.category_key
+                        WHERE i.tender_id = t.id
+                    ), '')
+                ) AS core_text,
+                (
+                    coalesce((
+                        SELECT string_agg(coalesce(e.value, '') || ' ' || coalesce(e.excerpt, ''), ' ')
+                        FROM verification_evidence e
+                        WHERE e.tender_id = t.id
+                    ), '') || ' ' ||
+                    coalesce((
+                        SELECT string_agg(coalesce(d.filename, '') || ' ' || coalesce(f.findings::text, ''), ' ')
+                        FROM tender_documents d JOIN document_files f ON f.digest = d.digest
+                        WHERE d.tender_id = t.id
+                    ), '') || ' ' ||
+                    coalesce((
+                        SELECT string_agg(coalesce(a.detail, '') || ' ' || coalesce(f.findings::text, ''), ' ')
+                        FROM tender_documents d
+                        JOIN attachment_parents ap ON ap.parent_document_id = d.id
+                        JOIN attachment_inspections a ON a.id = ap.attachment_id
+                        LEFT JOIN document_files f ON f.digest = a.digest
+                        WHERE d.tender_id = t.id
+                    ), '') || ' ' ||
+                    coalesce((
+                        SELECT string_agg(o.payload::text, ' ')
+                        FROM source_observations o
+                        WHERE o.tender_id = t.id
+                    ), '')
+                ) AS doc_text
+            FROM tenders t
+            JOIN sources s ON s.key = t.source_key
+        )
+        SELECT id
+        FROM corpus
+        WHERE
+            exact_id_match
+            OR partial_id_match
+            OR title OPERATOR(public.%) :q
+            OR coalesce(buyer, '') OPERATOR(public.%) :q
+            OR coalesce(consignee, '') OPERATOR(public.%) :q
+            OR to_tsvector('simple', core_text) @@ websearch_to_tsquery('simple', :q)
+            OR (
+                coalesce(array_length(CAST(:term_patterns AS text[]), 1), 0) > 0
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(CAST(:term_patterns AS text[])) AS req(pat)
+                    WHERE NOT ((core_text || ' ' || doc_text) ILIKE req.pat ESCAPE '\')
+                )
+            )
+            OR (
+                coalesce(array_length(CAST(:alias_patterns AS text[]), 1), 0) > 0
+                AND EXISTS (
+                    SELECT 1 FROM unnest(CAST(:alias_patterns AS text[])) AS al(pat)
+                    WHERE (core_text || ' ' || doc_text) ILIKE al.pat ESCAPE '\'
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(CAST(:extra_term_patterns AS text[])) AS req(pat)
+                    WHERE NOT ((core_text || ' ' || doc_text) ILIKE req.pat ESCAPE '\')
+                )
+            )
+        ORDER BY
+            exact_id_match DESC,
+            partial_id_match DESC,
+            (
+                CASE WHEN to_tsvector('simple', core_text) @@ websearch_to_tsquery('simple', :q) THEN 40 ELSE 0 END
+                + CASE WHEN core_text ILIKE :like_q ESCAPE '\' THEN 30 ELSE 0 END
+                + CASE WHEN title OPERATOR(public.%) :q THEN 20 ELSE 0 END
+                + CASE WHEN doc_text ILIKE :like_q ESCAPE '\' THEN 10 ELSE 0 END
+            ) DESC,
+            deadline ASC NULLS LAST,
+            title ASC,
+            id ASC
+        LIMIT :limit
+    """), {
+        "q": cleaned,
+        "like_q": like_q,
+        "term_patterns": term_patterns,
+        "alias_patterns": alias_patterns,
+        "extra_term_patterns": extra_term_patterns,
+        "limit": limit,
+    }).scalars())
 
 
 def reported_deadline(observations, now, last_gem_sighting):
@@ -143,10 +528,24 @@ def describe_tender(row, now):
     )
     excluded = data.pop("review_state") == "excluded"
     procurement = data.pop("procurement_status")
+    source_key = data.pop("source_key", None)
+    source_status = data.pop("source_status", None)
     auction_stage = data.pop("auction_stage", None)
     auction_schedule = data.pop("auction_schedule", False)
     global_listing = data.pop("global_listing", False)
-    auction = data["id"].upper().startswith("GEM/") and "/R/" in data["id"].upper()
+    has_superseding_buyer_terms = bool(data.pop("has_superseding_buyer_terms", False))
+    has_buyer_clarification_evidence = bool(data.pop("has_buyer_clarification_evidence", False))
+    has_published_material_amendment = bool(data.pop("has_published_material_amendment", False))
+    has_official_document = bool(data.pop("has_official_document", False))
+    has_active_job = bool(data.pop("has_active_job", False))
+    latest_job_state = data.pop("latest_job_state", None)
+    latest_job_code = data.pop("latest_job_code", None)
+    host_blocked = bool(data.pop("host_blocked", False))
+    has_automatic_source = bool(data.pop("has_automatic_source", True))
+    auction = (
+        (data["id"].upper().startswith("GEM/") and "/R/" in data["id"].upper())
+        or bool(data.get("url") and RA_URL_PATTERN.match(data["url"]))
+    )
     active = data.pop("is_active")
     verified_upcoming = data.pop("is_verified_upcoming", False)
     opens_at = data.get("submission_opens_at")
@@ -154,10 +553,17 @@ def describe_tender(row, now):
     confirmed = bool(data["confirmed_category_keys"]) and not excluded
     outside = data.pop("outside_target")
     geography = "verified" if data["region_keys"] else "outside_target" if outside else "unverified"
+    target_region_confirmed = confirmed and geography == "verified"
     unresolved_amendment = data.pop("unresolved_amendment")
     gte_conflict = gte_deadline_conflicts(data.get("gte_reported_closing"), data["deadline"], data["deadline_date"])
     data["material_review"] = (unresolved_amendment or gte_conflict) and not excluded
     listing_change_pending = data.pop("listing_change_pending")
+    non_qualifying_boq = (
+        bool(data.pop("non_qualifying_boq", False))
+        and not confirmed
+        and not unresolved_amendment
+        and not listing_change_pending
+    )
     stored_conflict = data.pop("date_conflict")
     checked_exact = data.pop("deadline_verified")
     if gte_conflict:
@@ -197,11 +603,84 @@ def describe_tender(row, now):
         data["procurement_stage"] = "Submission closed"
     elif procurement == "open":
         data["procurement_stage"] = "Submission open"
+
+    not_past_deadline = (
+        (deadline == "exact" and data["deadline"] is not None and data["deadline"] > now)
+        or (data["deadline_date"] is not None and data["deadline_date"] >= today)
+        or data["deadline_date"] is None
+    )
+    past_deadline_unverified = (
+        procurement == "unknown"
+        and not expired
+        and not upcoming
+        and data["deadline_date"] is not None
+        and data["deadline_date"] < today
+    )
+    buyer_clarification = (
+        has_buyer_clarification_evidence
+        or latest_job_code == "BUYER_CLARIFICATION"
+        or (has_superseding_buyer_terms and unresolved_amendment and not_past_deadline)
+    )
+    source_disabled = source_status == "disabled"
+    if source_disabled:
+        active = False
+    portal_blocked = (
+        source_disabled
+        or (
+            not has_active_job
+            and (
+                host_blocked
+                or latest_job_state == "blocked"
+                or latest_job_code in EXTERNAL_BLOCK_CODES
+                or (source_status in DISABLED_OR_MANUAL_SOURCE_STATUSES and not has_automatic_source)
+            )
+        )
+    )
+    strict_human_review = (
+        deadline == "conflicting"
+        or (
+            unresolved_amendment
+            and (
+                procurement != "open"
+                or has_published_material_amendment
+                or latest_job_code in HUMAN_REVIEW_CODES
+            )
+        )
+        or (not has_active_job and latest_job_code in HUMAN_REVIEW_CODES)
+    )
+    likely_active = (
+        not auction
+        and not outside
+        and not non_qualifying_boq
+        and not buyer_clarification
+        and not strict_human_review
+        and not portal_blocked
+        and deadline != "conflicting"
+        and (
+            ongoing_listing
+            or (procurement == "open" and data["deadline_date"] and data["deadline_date"] >= today)
+        )
+    )
+
     reasons = []
-    buckets = ["excluded"] if excluded else ["discovered"]
-    if not excluded:
+    secondary_badges = []
+    if excluded:
+        primary_disposition = "excluded"
+        buckets = ["excluded"]
+        dimensions = TenderDimensions(
+            equipment="excluded",
+            geography="excluded",
+            lifecycle="excluded",
+            workflow="excluded",
+            legal="excluded",
+        )
+    else:
         if not confirmed:
-            reasons.append("Purchased equipment still needs document evidence.")
+            reasons.append(
+                "Complete official BOQ and bid original established no qualifying critical-care equipment."
+                if non_qualifying_boq
+                else "Purchased equipment still needs document evidence."
+            )
         if geography == "unverified":
             reasons.append("Delivery destination still needs confirmation.")
         elif outside:
@@ -210,7 +689,6 @@ def describe_tender(row, now):
             reasons.append("The confirmed equipment still needs a matching target delivery destination.")
         if deadline == "unknown":
             reasons.append("Official submission deadline is unknown.")
-            buckets.append("deadline_unknown")
         elif deadline == "date_only":
             reasons.append("The official deadline has a date without a published time.")
         elif deadline == "published_window":
@@ -221,6 +699,12 @@ def describe_tender(row, now):
             reasons.append("Official listing details changed after the last status check.")
         if unresolved_amendment:
             reasons.append("A known linked amendment still needs verification.")
+        if buyer_clarification:
+            reasons.append("Published superseding terms or official notice conflicts await buyer clarification.")
+        if source_disabled:
+            reasons.append("Source connector is disabled by user policy; automatic verification is paused.")
+        elif portal_blocked and not (procurement in {"cancelled", "withdrawn"} or expired or active or outside or non_qualifying_boq or auction):
+            reasons.append("Official portal access is currently blocked or requires manual verification.")
         if procurement == "unknown" and not (auction and auction_stage):
             reasons.append("Current procurement status has not been verified.")
             if data["deadline_date"] and data["deadline_date"] < today:
@@ -229,63 +713,170 @@ def describe_tender(row, now):
             not data["checked"] or data["checked"] < now - timedelta(days=7)
         ):
             reasons.append("The official status check needs refreshing.")
-        if procurement in {"cancelled", "withdrawn"}:
-            buckets.append("cancelled")
-        elif expired:
-            buckets.append("expired")
-        elif upcoming:
-            buckets.append("verified_upcoming" if verified_upcoming else "published_upcoming")
-            if not verified_upcoming:
-                buckets.append("awaiting_verification")
+        if upcoming:
             reasons.append("The official submission window opens on a future date.")
+
+        # Exact mutually exclusive primary_disposition precedence (13 non-excluded dispositions).
+        if procurement in {"cancelled", "withdrawn"}:
+            primary_disposition = "cancelled"
+        elif expired:
+            primary_disposition = "expired"
         elif active:
-            buckets.append("verified_active")
+            primary_disposition = "verified_active"
+        elif upcoming:
+            primary_disposition = "verified_upcoming" if verified_upcoming else "published_upcoming"
+        elif auction:
+            primary_disposition = "reverse_auction"
+        elif outside:
+            primary_disposition = "outside_target"
+        elif non_qualifying_boq:
+            primary_disposition = "non_qualifying"
+        elif buyer_clarification:
+            primary_disposition = "buyer_clarification"
+        elif strict_human_review:
+            primary_disposition = "human_review"
+        elif portal_blocked:
+            primary_disposition = "external_blocked"
+        elif likely_active:
+            primary_disposition = "likely_active"
+            if data["status"] == "review" and confirmed and not any("review" in r.lower() for r in reasons):
+                reasons.append("Equipment classification still awaits review confirmation.")
+            if not reasons:
+                reasons.append("Official verification requirements remain incomplete.")
+        elif unresolved_amendment:
+            primary_disposition = "human_review"
         else:
-            buckets.append("awaiting_verification")
-            if not auction and not outside and deadline != "conflicting" and (ongoing_listing or (
-                procurement == "open" and data["deadline_date"] and data["deadline_date"] >= today
-            )):
-                buckets.append("likely_active")
+            primary_disposition = "awaiting_verification"
+
+        buckets = ["discovered", primary_disposition]
+        if deadline == "unknown":
+            buckets.append("deadline_unknown")
+        if data["recently_discovered"]:
+            buckets.append("recently_discovered")
+
+        # 5 independent verification dimensions.
+        equip_dim = (
+            "confirmed" if confirmed
+            else "non_qualifying" if non_qualifying_boq
+            else "ambiguous" if has_official_document
+            else "unverified"
+        )
+        geo_dim = (
+            "target_verified" if geography == "verified"
+            else "outside_target" if geography == "outside_target"
+            else "unverified"
+        )
+        if procurement in {"cancelled", "withdrawn"}:
+            lifecycle_dim = "cancelled"
+        elif expired:
+            lifecycle_dim = "expired"
+        elif auction:
+            lifecycle_dim = "reverse_auction"
+        elif upcoming:
+            lifecycle_dim = "upcoming"
+        elif procurement == "open":
+            lifecycle_dim = "open"
+        elif past_deadline_unverified:
+            lifecycle_dim = "past_deadline_unverified"
+        else:
+            lifecycle_dim = "unknown"
+
+        if active or verified_upcoming:
+            workflow_dim = "verified"
+        elif primary_disposition in {"cancelled", "expired", "reverse_auction", "outside_target", "non_qualifying"}:
+            workflow_dim = "resolved_out_of_scope"
+        elif has_active_job:
+            workflow_dim = "in_progress"
+        elif buyer_clarification:
+            workflow_dim = "buyer_clarification"
+        elif primary_disposition == "human_review":
+            workflow_dim = "human_review"
+        elif portal_blocked:
+            workflow_dim = "external_blocked"
+        else:
+            workflow_dim = "pending_verification"
+
+        if buyer_clarification:
+            legal_dim = "buyer_clarification"
+        elif deadline == "conflicting":
+            legal_dim = "conflict"
+        elif unresolved_amendment:
+            legal_dim = "amendment_review"
+        elif listing_change_pending:
+            legal_dim = "listing_change_pending"
+        elif procurement in {"cancelled", "withdrawn", "closed"}:
+            legal_dim = "cleared"
+        elif procurement == "open" and deadline == "exact" and not (global_listing and not active):
+            if expired or (data["checked"] and data["checked"] >= now - timedelta(days=7)):
+                legal_dim = "cleared"
+            else:
+                legal_dim = "stale"
+        else:
+            legal_dim = "unverified"
+
+        dimensions = TenderDimensions(
+            equipment=equip_dim,
+            geography=geo_dim,
+            lifecycle=lifecycle_dim,
+            workflow=workflow_dim,
+            legal=legal_dim,
+        )
+
+        # Orthogonal secondary badges (never duplicating primary_disposition).
+        if deadline == "unknown":
+            secondary_badges.append("deadline_unknown")
+        if data["recently_discovered"]:
+            secondary_badges.append("recently_discovered")
+        if data["recently_extended"]:
+            secondary_badges.append("recently_extended")
+        if data["material_review"]:
+            secondary_badges.append("material_review")
+        if listing_change_pending:
+            secondary_badges.append("listing_change_pending")
+        if deadline == "conflicting":
+            secondary_badges.append("deadline_conflict")
+        if global_listing and not active:
+            secondary_badges.append("gte_listing")
+        if source_disabled:
+            secondary_badges.append("source_disabled")
+        elif portal_blocked:
+            secondary_badges.append("portal_blocked")
+        if past_deadline_unverified:
+            secondary_badges.append("past_deadline_unverified")
+        if has_active_job:
+            secondary_badges.append("verification_in_progress")
+        if data.get("closing_24h"):
+            secondary_badges.append("closing_24h")
+        elif data.get("closing_3"):
+            secondary_badges.append("closing_3")
+
+    watchlist_buyer = match_watchlist_institution(
+        data.get("buyer"), data.get("institution"), data.get("source"), data.get("title"),
+    )
+    explanation = build_disposition_explanation(
+        primary_disposition, source_disabled=source_disabled,
+    )
+
     return Tender(
-        **data, buckets=buckets, reported_deadline_date=listed, confirmed_relevant=confirmed,
-        verification_reasons=reasons, equipment_verification=(
-            "excluded" if excluded else "confirmed" if confirmed else "ambiguous"
-        ), geography_verification=geography, deadline_verification=deadline,
+        **data,
+        primary_disposition=primary_disposition,
+        dimensions=dimensions,
+        secondary_badges=secondary_badges,
+        buckets=buckets,
+        reported_deadline_date=listed,
+        confirmed_relevant=confirmed,
+        confirmed_equipment=confirmed,
+        target_region_confirmed=target_region_confirmed,
+        verification_reasons=reasons,
+        equipment_verification=("excluded" if excluded else "confirmed" if confirmed else "ambiguous"),
+        geography_verification=geography,
+        deadline_verification=deadline,
+        watchlist_buyer=watchlist_buyer,
+        disposition_explanation=explanation,
     )
 
 
-def read_overview(conn: Connection) -> Overview:
-    counts = conn.execute(text("""
-        SELECT count(*) AS active,
-            count(*) FILTER (WHERE deadline <= now() + interval '24 hours') AS closing_24h,
-            count(*) FILTER (WHERE deadline <= now() + interval '3 days') AS closing_3,
-            count(*) FILTER (WHERE deadline <= now() + interval '7 days') AS closing_7,
-            count(*) FILTER (WHERE deadline <= now() + interval '14 days') AS closing_14,
-            (SELECT count(*) FROM tenders t WHERE review_state = 'review') AS review
-        FROM active_tenders
-    """)).mappings().one()
-    categories = conn.execute(text("""
-        SELECT c.key, c.label, count(DISTINCT a.id) AS active,
-            count(DISTINCT t.id) FILTER (WHERE i.classification='confirmed') AS confirmed,
-            count(DISTINCT t.id) FILTER (WHERE i.classification='review' AND t.review_state='review') AS candidates
-        FROM categories c
-        LEFT JOIN tender_items i ON i.category_key = c.key
-        LEFT JOIN tenders t ON t.id=i.tender_id AND t.review_state<>'excluded'
-        LEFT JOIN active_tenders a ON a.id = t.id AND EXISTS (
-            SELECT FROM verified_equipment_destinations d WHERE d.tender_id=a.id AND d.category_key=c.key)
-        GROUP BY c.key ORDER BY c.sort_order
-    """)).mappings().all()
-    regions = conn.execute(text("""
-        SELECT r.key, r.label, count(DISTINCT a.id) AS active
-        FROM regions r
-        LEFT JOIN verified_equipment_destinations tr ON tr.region_key = r.key
-        LEFT JOIN active_tenders a ON a.id = tr.tender_id
-        GROUP BY r.key ORDER BY r.sort_order
-    """)).mappings().all()
-    sources = conn.execute(text("""
-        SELECT s.key, s.name, r.label AS region, s.url, s.status, s.detail
-        FROM sources s LEFT JOIN regions r ON r.key = s.region ORDER BY s.name
-    """)).mappings().all()
+def read_tender_register(conn: Connection) -> list[Tender]:
     now = conn.scalar(text("SELECT now()"))
     rows = conn.execute(text("""
         WITH deadline_history AS (
@@ -314,7 +905,7 @@ def read_overview(conn: Connection) -> Overview:
                 JOIN tenders authority ON authority.verified_reference=mirror.value AND authority.id<>t.id
                 WHERE mirror.tender_id=t.id AND mirror.field='duplicate_reference'
                     AND mirror.value=upper(t.official_id) AND t.verified_reference IS NULL
-                    AND authority.review_state<>'excluded' AND authority.source_key<>'aiims-jammu'
+                    AND authority.review_state<>'excluded'
                 ORDER BY mirror.id DESC LIMIT 1) AS review_under,
             t.review_state,
             t.procurement_status, t.deadline_verified,
@@ -344,6 +935,62 @@ def read_overview(conn: Connection) -> Overview:
             (NOT EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id) AND EXISTS (
                 SELECT FROM current_delivery_evidence e WHERE e.tender_id=t.id AND e.outside AND NOT e.unresolved))
                 AS outside_target,
+            (
+                NOT EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed')
+                AND EXISTS(
+                    SELECT FROM tender_documents d JOIN document_files f USING(digest)
+                    WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+                      AND NOT EXISTS(SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)
+                )
+                AND NOT EXISTS(
+                    SELECT FROM tender_documents d JOIN document_files f USING(digest)
+                    WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+                      AND NOT EXISTS(SELECT FROM attachment_inspections a WHERE a.url=d.source_url AND a.digest=d.digest)
+                      AND (
+                          jsonb_array_length(coalesce(f.findings->'items','[]'::jsonb)) > 0
+                          OR coalesce((f.findings->'sheet_coverage'->>'complete')::boolean, true) = false
+                          OR EXISTS(
+                              SELECT FROM jsonb_array_elements_text(coalesce(f.findings->'notes','[]'::jsonb)) n(v)
+                              WHERE n.v ILIKE '%failed%' OR n.v ILIKE '%was capped%' OR n.v ILIKE '%may be unread%'
+                                 OR n.v ILIKE '%very little extractable text%' OR n.v ILIKE '%OCR%'
+                                 OR n.v ILIKE '%No readable%' OR n.v ILIKE '%Table geometry could not%'
+                          )
+                      )
+                )
+                AND EXISTS(
+                    SELECT FROM tender_documents d
+                    JOIN attachment_parents p ON p.parent_document_id=d.id
+                    JOIN attachment_inspections a ON a.id=p.attachment_id
+                    JOIN document_files f ON f.digest=a.digest
+                    WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+                      AND a.role='boq_line_items' AND a.retrieval_state='downloaded'
+                      AND a.extraction_state='extracted' AND NOT a.relevant
+                )
+                AND NOT EXISTS(
+                    SELECT FROM tender_documents d
+                    JOIN attachment_parents p ON p.parent_document_id=d.id
+                    JOIN attachment_inspections a ON a.id=p.attachment_id
+                    LEFT JOIN document_files f ON f.digest=a.digest
+                    WHERE d.tender_id=t.id AND d.provenance='official_retrieval'
+                      AND (
+                          a.relevant
+                          OR a.state IN ('pending','queued','running','failed','blocked')
+                          OR a.extraction_state <> 'extracted'
+                          OR (a.role IN ('boq_line_items','boq_document') AND (
+                              a.retrieval_state <> 'downloaded'
+                              OR f.digest IS NULL
+                              OR jsonb_array_length(coalesce(f.findings->'items','[]'::jsonb)) > 0
+                              OR coalesce((f.findings->'sheet_coverage'->>'complete')::boolean, true) = false
+                              OR EXISTS(
+                                  SELECT FROM jsonb_array_elements_text(coalesce(f.findings->'notes','[]'::jsonb)) n(v)
+                                  WHERE n.v ILIKE '%failed%' OR n.v ILIKE '%was capped%' OR n.v ILIKE '%may be unread%'
+                                     OR n.v ILIKE '%very little extractable text%' OR n.v ILIKE '%OCR%'
+                                     OR n.v ILIKE '%No readable%' OR n.v ILIKE '%Table geometry could not%'
+                              )
+                          ))
+                      )
+                )
+            ) AS non_qualifying_boq,
             ARRAY(SELECT tr.region_key FROM current_tender_regions tr WHERE tr.tender_id=t.id) AS region_keys,
             coalesce((SELECT jsonb_object_agg(category_key,region_keys) FROM (
                 SELECT category_key,array_agg(region_key ORDER BY region_key) AS region_keys
@@ -385,16 +1032,79 @@ def read_overview(conn: Connection) -> Overview:
                 OR t.official_id LIKE 'listing:%'
              )) AS listing_reference_only,
             (t.identity_namespace LIKE t.source_key || ':%'
-             OR t.identity_namespace LIKE 'gem:issuer-id:%') AS synthesized_title
+             OR t.identity_namespace LIKE 'gem:issuer-id:%') AS synthesized_title,
+            t.source_key, s.status AS source_status,
+            EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id
+                   AND e.field='superseding_buyer_terms') AS has_superseding_buyer_terms,
+            EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id
+                   AND e.field='buyer_clarification') AS has_buyer_clarification_evidence,
+            EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id
+                   AND e.field='published_material_amendment') AS has_published_material_amendment,
+            EXISTS(SELECT FROM tender_documents d WHERE d.tender_id=t.id
+                   AND d.provenance='official_retrieval') AS has_official_document,
+            EXISTS(SELECT FROM verification_jobs j WHERE j.tender_id=t.id
+                   AND j.state IN ('queued','running')) AS has_active_job,
+            (SELECT j.state FROM verification_jobs j WHERE j.tender_id=t.id
+             ORDER BY j.id DESC LIMIT 1) AS latest_job_state,
+            (SELECT j.error_code FROM verification_jobs j WHERE j.tender_id=t.id
+             ORDER BY j.id DESC LIMIT 1) AS latest_job_code,
+            EXISTS(SELECT FROM scan_hosts h WHERE h.block_code IS NOT NULL
+                   AND h.host = split_part(t.url, '/', 3)) AS host_blocked,
+            (t.source_key = ANY(:auto_sources) OR EXISTS(
+                SELECT FROM source_observations o WHERE o.tender_id=t.id AND o.source_key = ANY(:auto_sources)
+            )) AS has_automatic_source
         FROM tenders t JOIN sources s ON s.key = t.source_key
         LEFT JOIN active_tenders a ON a.id = t.id
         LEFT JOIN current_submission_windows w ON w.tender_id=t.id
         LEFT JOIN upcoming_tenders u ON u.id=t.id
         LEFT JOIN extensions x ON x.tender_id=t.id
         ORDER BY t.deadline ASC NULLS LAST, t.title, t.id
+    """), {"auto_sources": list(AUTOMATIC_SOURCES)}).mappings().all()
+    return [describe_tender(row, now) for row in rows]
+
+
+def read_overview(conn: Connection) -> Overview:
+    counts = conn.execute(text("""
+        SELECT count(*) AS active,
+            count(*) FILTER (WHERE deadline <= now() + interval '24 hours') AS closing_24h,
+            count(*) FILTER (WHERE deadline <= now() + interval '3 days') AS closing_3,
+            count(*) FILTER (WHERE deadline <= now() + interval '7 days') AS closing_7,
+            count(*) FILTER (WHERE deadline <= now() + interval '14 days') AS closing_14,
+            (SELECT count(*) FROM tenders t WHERE review_state = 'review') AS review
+        FROM active_tenders
+        WHERE NOT EXISTS (SELECT FROM sources s WHERE s.key = active_tenders.source_key AND s.status = 'disabled')
+    """)).mappings().one()
+    categories = conn.execute(text("""
+        SELECT c.key, c.label, count(DISTINCT a.id) AS active,
+            count(DISTINCT t.id) FILTER (WHERE i.classification='confirmed') AS confirmed,
+            count(DISTINCT t.id) FILTER (WHERE i.classification='review' AND t.review_state='review') AS candidates
+        FROM categories c
+        LEFT JOIN tender_items i ON i.category_key = c.key
+        LEFT JOIN tenders t ON t.id=i.tender_id AND t.review_state<>'excluded'
+        LEFT JOIN active_tenders a ON a.id = t.id
+            AND NOT EXISTS (SELECT FROM sources s WHERE s.key = a.source_key AND s.status = 'disabled')
+            AND EXISTS (
+            SELECT FROM verified_equipment_destinations d WHERE d.tender_id=a.id AND d.category_key=c.key)
+        GROUP BY c.key ORDER BY c.sort_order
     """)).mappings().all()
-    tenders = [describe_tender(row, now) for row in rows]
+    regions = conn.execute(text("""
+        SELECT r.key, r.label, count(DISTINCT a.id) AS active
+        FROM regions r
+        LEFT JOIN verified_equipment_destinations tr ON tr.region_key = r.key
+        LEFT JOIN active_tenders a ON a.id = tr.tender_id
+            AND NOT EXISTS (SELECT FROM sources s WHERE s.key = a.source_key AND s.status = 'disabled')
+        GROUP BY r.key ORDER BY r.sort_order
+    """)).mappings().all()
+    sources = conn.execute(text("""
+        SELECT s.key, s.name, r.label AS region, s.url, s.status, s.detail
+        FROM sources s LEFT JOIN regions r ON r.key = s.region ORDER BY s.name
+    """)).mappings().all()
+    tenders = read_tender_register(conn)
     bucket_counts = Counter(key for item in tenders for key in item.buckets)
+    disposition_counter = Counter(
+        item.primary_disposition for item in tenders if item.primary_disposition != "excluded"
+    )
+    disposition_counts = {key: disposition_counter[key] for key in PRIMARY_DISPOSITIONS}
     coverage = conn.execute(text("""
         WITH latest AS (
             SELECT DISTINCT ON (source_key) source_key, scan_id
@@ -428,8 +1138,18 @@ def read_overview(conn: Connection) -> Overview:
             coalesce((SELECT frequency FROM local_scan_schedule WHERE id),'off') AS scan_schedule
     """)).mappings().one()
     review_count = sum((row.status == "review" or row.material_review) and not row.review_under for row in tenders)
-    return Overview.model_validate(dict(counts={**counts, "review": review_count}, categories=categories, regions=regions,
-                                        sources=sources, tenders=tenders, coverage={**coverage,
-                                            "material_review":sum(row.material_review for row in tenders)},
-                                        buckets={key: bucket_counts[key] for key in REGISTER_BUCKETS},
-                                        confirmed_relevant=sum(row.confirmed_relevant for row in tenders)))
+    confirmed_equipment = sum(row.confirmed_equipment for row in tenders)
+    target_region_confirmed = sum(row.target_region_confirmed for row in tenders)
+    return Overview.model_validate(dict(
+        counts={**counts, "review": review_count},
+        categories=categories,
+        regions=regions,
+        sources=sources,
+        tenders=tenders,
+        coverage={**coverage, "material_review": sum(row.material_review for row in tenders)},
+        buckets={key: bucket_counts[key] for key in REGISTER_BUCKETS},
+        disposition_counts=disposition_counts,
+        confirmed_relevant=confirmed_equipment,
+        confirmed_equipment=confirmed_equipment,
+        target_region_confirmed=target_region_confirmed,
+    ))

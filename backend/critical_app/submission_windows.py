@@ -11,7 +11,7 @@ def record_submission_window(conn, tender, *, reference, opens_at, closes_at, ob
     expected = (tender["verified_reference"] or tender["official_id"]).casefold()
     source = urlsplit(source_url)
     times = (opens_at, closes_at, observed_at)
-    if (tender["source_key"] == "aiims-jammu" or reference.casefold() != expected
+    if (reference.casefold() != expected
             or tender["review_state"] == "excluded" or source.scheme != "https" or not source.hostname
             or source.username or source.password or source.fragment or not re.fullmatch(r"[a-f0-9]{64}", digest)
             or not all(isinstance(value, datetime) and value.utcoffset() is not None for value in times)

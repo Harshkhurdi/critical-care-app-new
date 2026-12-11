@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Empty, Panel, TextLink, count } from "./dashboard-ui";
+import "./tender-visibility.css";
 
 type SourceInsight = {
   key: string;
@@ -97,15 +98,19 @@ export function TenderInsights({ refreshKey = 0 }: { refreshKey?: number }) {
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Source yield and scan outcome table">
           <table>
             <caption className="visually-hidden">Saved discoveries by primary source and checkpoints from scans begun in the selected period</caption>
-            <thead><tr><th scope="col">Source</th><th scope="col">Newly discovered</th><th scope="col">Verified active now</th>
-              <th scope="col">Pages completed / planned</th><th scope="col">Pages failed</th><th scope="col">Of those, CAPTCHA</th>
-              <th scope="col">Last page completed</th></tr></thead>
+            <thead><tr><th scope="col">Source</th><th scope="col" className="num-col">Newly discovered</th><th scope="col" className="num-col">Verified active now</th>
+              <th scope="col" className="num-col">Pages completed / planned</th><th scope="col" className="num-col">Pages failed</th><th scope="col" className="num-col">Of those, CAPTCHA</th>
+              <th scope="col" className="num-col">Last page completed</th></tr></thead>
             <tbody>{snapshot.sources.map((source) => <tr key={source.key}>
-              <td>{source.name}</td><td>{count(source.newly_discovered)}</td><td>{count(source.verified_active)}</td>
-              <td>{source.planned_pages ? `${count(source.completed_pages)} / ${count(source.planned_pages)}` : "No pages planned"}</td>
-              <td>{count(source.planned_pages ? source.failed_pages : null)}</td>
-              <td>{count(source.planned_pages ? source.captcha_pages : null)}</td>
-              <td>{source.last_completed_at ? <time dateTime={source.last_completed_at}>
+              <td>{source.name}</td>
+              <td className={`num-col${source.newly_discovered ? "" : " num-muted"}`}>{count(source.newly_discovered)}</td>
+              <td className={`num-col${source.verified_active ? "" : " num-muted"}`}>
+                {source.verified_active > 0 ? <span className="coverage-active-pill">{count(source.verified_active)}</span> : count(source.verified_active)}
+              </td>
+              <td className={`num-col${source.planned_pages ? "" : " num-muted"}`}>{source.planned_pages ? `${count(source.completed_pages)} / ${count(source.planned_pages)}` : "No pages planned"}</td>
+              <td className={`num-col${source.planned_pages && source.failed_pages ? "" : " num-muted"}`}>{count(source.planned_pages ? source.failed_pages : null)}</td>
+              <td className={`num-col${source.planned_pages && source.captcha_pages ? "" : " num-muted"}`}>{count(source.planned_pages ? source.captcha_pages : null)}</td>
+              <td className="num-col">{source.last_completed_at ? <time dateTime={source.last_completed_at}>
                 {dateTimeFormat.format(new Date(source.last_completed_at))} IST
               </time> : "—"}</td>
             </tr>)}</tbody>
@@ -117,25 +122,25 @@ export function TenderInsights({ refreshKey = 0 }: { refreshKey?: number }) {
     </Panel>
 
     {snapshot && backlog ? <div className="split-grid">
-      <Panel title="Verification backlog" subtitle="Candidates with open or unknown status awaiting verification. Counts can overlap."
+      <Panel title="Verification backlog" subtitle="Current Awaiting Verification records from the tender register. Counts can overlap."
         action={<TextLink to="review-queue">Review queue</TextLink>}>
-        <ul className="breakdown">
+        <ul className="breakdown insights-breakdown">
           <li>Awaiting verification<strong className="dimension-count">{count(backlog.awaiting)}</strong></li>
           <li>Without a saved document<strong className="dimension-count">{count(backlog.without_documents)}</strong></li>
           <li>Verification queued or running<strong className="dimension-count">{count(backlog.queued_or_running)}</strong></li>
-          <li>Latest verification needs attention<strong className="dimension-count">{count(backlog.needs_attention)}</strong></li>
+          <li>Latest job partial, blocked or failed<strong className="dimension-count">{count(backlog.needs_attention)}</strong></li>
         </ul>
       </Panel>
       <Panel title="Recorded buyer activity" subtitle={`${count(snapshot.tenders_with_buyer)} of ${count(discoveries)} new records have a saved buyer name.${
         snapshot.buyer_count > snapshot.buyers.length ? ` Showing ${count(snapshot.buyers.length)} of ${count(snapshot.buyer_count)} buyer names.` : ""
       }`}>
-        {snapshot.buyers.length ? <ul className="breakdown">{snapshot.buyers.map((row) => <li key={row.buyer}>
+        {snapshot.buyers.length ? <ul className="breakdown insights-breakdown">{snapshot.buyers.map((row) => <li key={row.buyer}>
           <span>{row.buyer}</span><strong className="dimension-count">{count(row.newly_discovered)}</strong>
         </li>)}</ul> : <Empty title="No buyer names recorded">Buyer names appear here when they’re saved on tenders first seen in this period.</Empty>}
       </Panel>
     </div> : null}
     {documents ? <Panel title="Official documents and amendments" subtitle={`Work recorded during ${period}`}>
-      <ul className="breakdown">
+      <ul className="breakdown insights-breakdown">
         <li>Distinct official originals retrieved<strong className="dimension-count">{count(documents.official_originals)}</strong></li>
         <li>Completed document checks<strong className="dimension-count">{count(documents.completed_document_checks)}</strong></li>
         <li>Document checks needing attention<strong className="dimension-count">{count(documents.document_checks_needing_attention)}</strong></li>
@@ -145,30 +150,36 @@ export function TenderInsights({ refreshKey = 0 }: { refreshKey?: number }) {
     </Panel> : null}
     {snapshot?.weekly_activity?.length ? <Panel title="Weekly procurement activity" subtitle="Weeks with saved activity. Completion counts use recorded attempts.">
       <div className="table-scroll" role="region" aria-label="Weekly procurement activity" tabIndex={0}>
-        <table><thead><tr><th scope="col">Week of</th><th scope="col">Discoveries</th><th scope="col">Pages completed / failed</th>
-          <th scope="col">Verifications completed / finished</th><th scope="col">Retries completed / finished</th>
-          <th scope="col">Original checks completed / finished</th><th scope="col">New original volume</th>
-          <th scope="col">Verification run time</th><th scope="col">Closed, cancelled or withdrawn</th></tr></thead>
+        <table><thead><tr><th scope="col">Week of</th><th scope="col" className="num-col">Discoveries</th><th scope="col" className="num-col">Pages completed / failed</th>
+          <th scope="col" className="num-col">Verifications completed / finished</th><th scope="col" className="num-col">Retries completed / finished</th>
+          <th scope="col" className="num-col">Original checks completed / finished</th><th scope="col" className="num-col">New original volume</th>
+          <th scope="col" className="num-col">Verification run time</th><th scope="col" className="num-col">Closed, cancelled or withdrawn</th></tr></thead>
           <tbody>{snapshot.weekly_activity.map((week) => <tr key={week.week}>
-            <th scope="row"><time dateTime={week.week}>{dateFormat.format(new Date(week.week))}</time></th><td>{count(week.discoveries)}</td>
-            <td>{count(week.completed_pages)} / {count(week.failed_pages)}</td><td>{count(week.jobs_complete)} / {count(week.jobs_finished)}</td>
-            <td>{count(week.retry_jobs_complete)} / {count(week.retry_jobs_finished)}</td><td>{count(week.original_checks_complete)} / {count(week.original_checks)}</td>
-            <td>{(week.official_original_bytes / 1024 ** 2).toLocaleString("en-IN", { maximumFractionDigits: 2 })} MiB</td>
-            <td>{count(Math.round(week.job_seconds / 60))} min</td><td>{count(week.terminal_notices)}</td>
+            <th scope="row"><time dateTime={week.week}>{dateFormat.format(new Date(week.week))}</time></th>
+            <td className="num-col">{count(week.discoveries)}</td>
+            <td className="num-col">{count(week.completed_pages)} / {count(week.failed_pages)}</td>
+            <td className="num-col">{count(week.jobs_complete)} / {count(week.jobs_finished)}</td>
+            <td className="num-col">{count(week.retry_jobs_complete)} / {count(week.retry_jobs_finished)}</td>
+            <td className="num-col">{count(week.original_checks_complete)} / {count(week.original_checks)}</td>
+            <td className="num-col">{(week.official_original_bytes / 1024 ** 2).toLocaleString("en-IN", { maximumFractionDigits: 2 })} MiB</td>
+            <td className="num-col">{count(Math.round(week.job_seconds / 60))} min</td>
+            <td className="num-col">{count(week.terminal_notices)}</td>
           </tr>)}</tbody>
         </table>
       </div>
     </Panel> : null}
     {snapshot ? <Panel title="Processing times" subtitle="Measured during recorded work in the selected period. Detailed timings are retained for up to 30 days.">
       {snapshot.processing_stages?.length ? <div className="table-scroll" role="region" aria-label="Processing times" tabIndex={0}>
-        <table><thead><tr><th scope="col">Stage</th><th scope="col">Measured dates (IST)</th><th scope="col">Calls</th>
-          <th scope="col">Failures</th><th scope="col">Calls on retry</th><th scope="col">Mean duration</th><th scope="col">Measured volume</th></tr></thead>
+        <table><thead><tr><th scope="col">Stage</th><th scope="col">Measured dates (IST)</th><th scope="col" className="num-col">Calls</th>
+          <th scope="col" className="num-col">Failures</th><th scope="col" className="num-col">Calls on retry</th><th scope="col" className="num-col">Mean duration</th><th scope="col" className="num-col">Measured volume</th></tr></thead>
           <tbody>{snapshot.processing_stages.map((stage) => <tr key={stage.stage}>
             <th scope="row">{stage.stage.replaceAll("_", " ")}</th>
             <td>{dateFormat.format(new Date(stage.first_measured_at))} – {dateFormat.format(new Date(stage.last_measured_at))}</td>
-            <td>{count(stage.calls)}</td><td>{count(stage.failures)}</td><td>{count(stage.retried_calls)}</td>
-            <td>{(stage.duration_us / stage.calls / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} ms</td>
-            <td>{stage.byte_length === null ? "—" : `${(stage.byte_length / 1024).toLocaleString("en-IN", { maximumFractionDigits: 2 })} KiB`}</td>
+            <td className="num-col">{count(stage.calls)}</td>
+            <td className={`num-col${stage.failures ? "" : " num-muted"}`}>{count(stage.failures)}</td>
+            <td className={`num-col${stage.retried_calls ? "" : " num-muted"}`}>{count(stage.retried_calls)}</td>
+            <td className="num-col">{(stage.duration_us / stage.calls / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} ms</td>
+            <td className="num-col">{stage.byte_length === null ? "—" : `${(stage.byte_length / 1024).toLocaleString("en-IN", { maximumFractionDigits: 2 })} KiB`}</td>
           </tr>)}</tbody>
         </table>
       </div> : <Empty title="No processing times recorded">Measurements appear as scans and document checks run.</Empty>}

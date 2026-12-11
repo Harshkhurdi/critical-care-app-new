@@ -33,7 +33,8 @@ def private_cluster(monkeypatch):
             monkeypatch.delenv(key, raising=False)
         for key, value in {"PGHOST": str(socket), "PGPORT": "55433", "PGUSER": "ops_test_owner",
                            "DATABASE_URL": "postgresql+psycopg:///criticalcare_test",
-                           "CRITICALCARE_RUNTIME_DIR": work}.items():
+                           "CRITICALCARE_RUNTIME_DIR": work,
+                           "LC_ALL": "C"}.items():
             monkeypatch.setenv(key, value)
         database_engine.cache_clear()
         def tool(name, *args):

@@ -106,8 +106,6 @@ def read_matrix(conn):
                 "verified_delivery": len(verified), "verified_active": active,
                 "result": result, "last_verified_status": last_check,
                 "access_limits": sorted({s["detail"] for s in configured if s["status"] in {"manual_only","unsupported"} and s["detail"]}
-                                        | {"AIIMS Jammu institutional capture is outside automated scanning."
-                                           for s in configured if s["key"] == "aiims-jammu"}
                                         | {p["scope_limit"] for p in regional if p["scope_limit"]}
                                         | {p["error_code"] for p in regional if p["status"] != "completed" and p["error_code"]}),
             })

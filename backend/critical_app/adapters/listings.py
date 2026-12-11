@@ -24,22 +24,126 @@ CATEGORIES = {
         r"|\bpatient monitoring systems?\b|\bICU monitoring\b",
     ),
     "C_ARM": ("C-arm imaging systems", r"\bc[ -]arms?\b"),
-    "INFUSION_PUMPS": ("Syringe and infusion pumps", r"\b(?:syringe|infusion) pumps?\b"),
+    "INFUSION_PUMPS": ("Syringe and infusion pumps", r"\b(?:syringe|volumetric(?: infusion)?|infusion) pumps?\b"),
 }
+NON_DEVICE_PHRASES = re.compile(
+    r"\bcentral (?:patient )?monitoring (?:systems?|stations?)\b"
+    r"|\b(?:industrial|roof|exhaust|turbine|ceiling|wind|turbo|ridge) ventilators?\b"
+    r"|\bventilators? (?:circuits?|tubing|filters?|simulators?|calibrators?|testers?|analy[sz]ers?|batter(?:y|ies)|cables?|spares?|spare parts|drives?)\b"
+    r"|\b(?:(?:single|dual) chamber )?(?:cardiac )?implantable (?:cardioverter )?defibrillators?\b"
+    r"|\bcardiac resynchronization therapy defibrillators?\b"
+    r"|\b(?:defibrillators?|aeds?) (?:replacement )?(?:pads?|paddles?|batter(?:y|ies)|gel|cables?|spares?|spare parts|simulators?|testers?|analy[sz]ers?)\b"
+    r"|\bc[ -]arms? (?:compatible|compatibility|covers?|drapes?|tables?|monitors?)\b"
+    r"|\b(?:vet|veterinary|fetal|foetal|computer|led|lcd|cctv|ecg[ -]only) (?:(?:multi[ -]?(?:parameter|para)|patient|bedside|icu|vital signs) )?monitors?\b"
+    r"|\b(?:multi[ -]?(?:parameter|para)(?: patient)?|patient|bedside|icu|vital signs) monitors? (?:simulators?|testers?|displays?|didplay|cables?|probes?|sensors?|batter(?:y|ies)|spares?|spare parts|trolleys?)\b"
+    r"|\b(?:syringe|volumetric(?: infusion)?|infusion) pumps? (?:tubing|sets?|extension (?:lines?|sets?|tubing)|stands?|poles?|cables?|batter(?:y|ies)|spares?|spare parts)\b"
+    r"|\bcustomized amc/cmc for pre-owned products\b.*"
+    r"|\b(?:amc|cmc|amc/cmc|(?:comprehensive )?annual maintenance(?: contract)?|repair(?: and maintenance)?|servicing) (?:of|for) "
+    r"(?:(?:icu|neonatal|transport|portable|biphasic|multi[ -]?(?:parameter|para)|patient|bedside|mobile|syringe|volumetric(?: infusion)?|infusion)\s+)*"
+    r"(?:ventilators?|defibrillators?|aeds?|monitors?|c[ -]arms?|pumps?)\b"
+    r"|\b(?:(?:rechargeable |replacement )?batter(?:y|ies)|spare parts?|spares?|accessories|consumables?|syringe holders?|holders?|cables?|probes?|sensors?|pads?|paddles?|circuits?|tubing|filters?|extension (?:lines?|sets?|tubing)|simulators?|calibrators?|testers?|analy[sz]ers?)"
+    r"(?:\s+[^,;]{0,40})?\s+(?:for|of)\s+"
+    r"(?:(?:icu|neonatal|transport|portable|biphasic|multi[ -]?(?:parameter|para)|patient|bedside|mobile|syringe|volumetric(?: infusion)?|infusion)\s+)*"
+    r"(?:ventilators?|defibrillators?|aeds?|monitors?|c[ -]arms?|pumps?)\b",
+    re.I,
+)
+SYRINGE_PUMP = re.compile(r"\bsyringe(?: infusion)? pumps?\b", re.I)
+VOLUMETRIC_PUMP = re.compile(r"\bvolumetric(?: infusion)? pumps?\b", re.I)
+GENERIC_INFUSION_PUMP = re.compile(r"\b(?:iv )?infusion (?:pumps?|workstations?)\b", re.I)
 GEM_ISSUER_REFERENCE = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}", re.I)
+GEM_DEDUP_SOURCES: frozenset[str] = frozenset((
+    "gem",
+    "gem-global",
+    "aiims-bilaspur",
+    "aiims-jammu",
+    "hll",
+    "hites",
+    "icmr",
+    "skims",
+    "gmc-patiala",
+    "nhm-punjab",
+    "aims-mohali",
+    "aimss",
+    "rpgmc-tanda",
+    "uhsr-rohtak",
+    "shkm-gmc",
+    "jkmscl",
+))
+DISCOVERY_LAYERS: frozenset[str] = frozenset(("category", "generic_boq", "buyer_watchlist"))
+NON_QUALIFYING_PACKAGE = re.compile(
+    r"\b(?:amc|cmc|amc/cmc|annual maintenance|repair(?: and maintenance)?|servicing|calibration|"
+    r"leasing|wet lease|dry lease|hiring|rental|operation and maintenance|condemned|disposal|"
+    r"medical furniture|hospital furniture|office chairs?|office procurement|stationery|housekeeping|"
+    r"security manpower|catering|dietary|kitchen ventilation|air handling units?|\bahu\b|hvac|"
+    r"civil works?|electrical works?|plumbing|chemicals? and consumables?|reagents? only|"
+    r"disposable (?:syringes?|gloves?|tubing|circuits?)|epidural (?:ana?esthesia )?kits?|"
+    r"breathing circuits?|custom bid for services)\b",
+    re.I,
+)
+GENERIC_MEDICAL_PACKAGE = re.compile(
+    r"\b(?:intensive care(?: unit)?|ICU|NICU|PICU|CCU|critical[ -]care(?: block| unit)?|"
+    r"emergency(?: department)?|trauma(?: centre| center)?|OT|operation theat(?:re|er)|"
+    r"operating theat(?:re|er)|cardiac(?: care)?|ana?esthesia|biomedical)"
+    r"(?:\s*(?:&|and|/)\s*(?:ICU|NICU|PICU|CCU|critical[ -]care|emergency|trauma(?: centre| center)?|"
+    r"OT|operation theat(?:re|er)|operating theat(?:re|er)|cardiac|ana?esthesia|medical|hospital))?"
+    r"\s+(?:medical\s+)?(?:equipments?|machinery|devices?|packages?|bundles?|BOQ|setup|turnkey)\b"
+    r"|\b(?:hospital|medical|clinical|biomedical)\s+equipments?(?:\s+(?:packages?|bundles?|items?|BOQ|supply|procurement|purchase|installation|for\b))?\b"
+    r"|\b(?:supply|procurement|purchase|setting up|establishment)\s+(?:and installation\s+)?of\s+(?:various\s+)?"
+    r"(?:medical|hospital|biomedical|radiology|operating theat(?:re|er)|operation theat(?:re|er)|OT|"
+    r"ICU|NICU|PICU|critical[ -]care|emergency|trauma(?: centre| center)?|cardiac|ana?esthesia)\s+"
+    r"(?:equipments?|machinery|packages?|bundles?|items?)\b"
+    r"|\b(?:BOQ|custom bid(?: for goods)?)\b.{0,50}\b(?:medical|hospital|biomedical|ICU|NICU|PICU|"
+    r"critical[ -]care|emergency|trauma(?: centre| center)?|OT|operation theat(?:re|er)|"
+    r"operating theat(?:re|er)|cardiac|ana?esthesia)(?:\s+(?:equipments?|packages?|bundles?|items?|devices?|machinery))?\b"
+    r"|\b(?:NICU|PICU|trauma(?: centre| center)?|critical[ -]care(?: block| unit)?)\b.{0,45}"
+    r"\b(?:equipments?|packages?|bundles?|BOQ|setup|turnkey)\b"
+    r"|^(?:medical|hospital|biomedical|ICU|NICU|PICU|critical[ -]care|emergency|trauma(?: centre| center)?|OT|cardiac|ana?esthesia)\s+equipments?(?: items)?\.?$",
+    re.I,
+)
 INSTITUTION_EXCLUSION = re.compile(
     r"(?:aiims|all india institute of medical sciences).{0,90}(?:jammu|vijaypur)"
     r"|(?:jammu|vijaypur).{0,40}(?:aiims|all india institute of medical sciences)", re.I,
 )
 
 
+def is_generic_medical_package(text: str) -> bool:
+    """Return True for generic clinical/medical equipment bundles requiring document verification.
+
+    Never auto-confirms equipment; excludes maintenance/service, furniture, HVAC, and consumables-only listings.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    cleaned = " ".join(text.split())
+    if NON_QUALIFYING_PACKAGE.search(cleaned):
+        return False
+    return bool(GENERIC_MEDICAL_PACKAGE.search(cleaned))
+
+
 def excluded_institution(value):
     return bool(INSTITUTION_EXCLUSION.search(value))
 
 
+def infusion_pump_subtype(title: str) -> str | None:
+    cleaned = NON_DEVICE_PHRASES.sub(" ", title)
+    has_syringe = bool(SYRINGE_PUMP.search(cleaned))
+    without_syringe = SYRINGE_PUMP.sub(" ", cleaned)
+    has_volumetric = bool(VOLUMETRIC_PUMP.search(without_syringe))
+    has_other_infusion = bool(GENERIC_INFUSION_PUMP.search(without_syringe))
+    if has_syringe and (has_volumetric or has_other_infusion):
+        return "combined"
+    if has_syringe:
+        return "syringe"
+    if has_volumetric:
+        return "volumetric"
+    if has_other_infusion:
+        return "generic"
+    return None
+
+
 @measure("item_classification")
 def matches_for(title: str) -> list[str]:
-    return [key for key, (_, pattern) in CATEGORIES.items() if re.search(pattern, title, re.IGNORECASE)]
+    cleaned = NON_DEVICE_PHRASES.sub(" ", title)
+    return [key for key, (_, pattern) in CATEGORIES.items() if re.search(pattern, cleaned, re.IGNORECASE)]
 
 
 def stable_hash(*identity: str) -> str:
@@ -124,17 +228,40 @@ class ListingAdapter:
         title = f"{description} · {official_id}"
         namespace = f"{self.source}:{notice['key']}"
         row = None
-        if self.source in {"gem", "gem-global", "aiims-bilaspur", "hll", "icmr"} and GEM_ISSUER_REFERENCE.fullmatch(official_id):
+        candidate_ref = official_id.strip()
+        if self.source in GEM_DEDUP_SOURCES and GEM_ISSUER_REFERENCE.fullmatch(candidate_ref):
             # These supported publishers explicitly display a full GeM issuer ID.
             # Older mirror records retain their UUID, review decisions and originals.
-            official_id = official_id.upper()
+            official_id = candidate_ref.upper()
             namespace = f"gem:issuer-id:{official_id}"
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 101))", (namespace,))
+            dedup_sources = list(GEM_DEDUP_SOURCES)
             cursor.execute("""
-                SELECT id FROM tenders WHERE source_key IN ('gem','gem-global','aiims-bilaspur','aiims-rishikesh','hll','icmr')
-                    AND ((source_key IN ('gem','gem-global','aiims-bilaspur','hll','icmr') AND upper(official_id)=%s) OR verified_reference=%s)
-                ORDER BY (verified_reference=%s) DESC NULLS LAST, first_seen, id LIMIT 1
-            """, (official_id, official_id, official_id))
+                SELECT id FROM tenders
+                WHERE (source_key = ANY(%s) AND upper(official_id) = %s)
+                   OR upper(verified_reference) = %s
+                ORDER BY (review_state <> 'excluded') DESC,
+                         (source_key = 'gem') DESC,
+                         (upper(verified_reference) = %s) DESC NULLS LAST,
+                         first_seen, id
+                LIMIT 1
+            """, (dedup_sources, official_id, official_id, official_id))
+            row = cursor.fetchone()
+        elif self.source == "aiims-rishikesh" and GEM_ISSUER_REFERENCE.fullmatch(candidate_ref.rstrip(".")):
+            # Link to an already-canonical GeM record without collapsing conflicting unverified Rishikesh mirror rows.
+            upper_id = candidate_ref.rstrip(".").upper()
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 101))", (f"gem:issuer-id:{upper_id}",))
+            dedup_sources = list(GEM_DEDUP_SOURCES)
+            cursor.execute("""
+                SELECT id FROM tenders
+                WHERE (source_key = ANY(%s) AND upper(official_id) = %s)
+                   OR upper(verified_reference) = %s
+                ORDER BY (review_state <> 'excluded') DESC,
+                         (source_key = 'gem') DESC,
+                         (upper(verified_reference) = %s) DESC NULLS LAST,
+                         first_seen, id
+                LIMIT 1
+            """, (dedup_sources, upper_id, upper_id, upper_id))
             row = cursor.fetchone()
         if row is None:
             cursor.execute(

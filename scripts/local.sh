@@ -1,6 +1,11 @@
 #!/bin/bash
 # Shared configuration for the app's private macOS services.
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+  _LOCAL_SH="${BASH_SOURCE[0]}"
+else
+  _LOCAL_SH="${(%):-%x}"
+fi
+ROOT="$(cd "$(dirname "$_LOCAL_SH")/.." && pwd -P)"
 RUNTIME="$ROOT/.runtime"
 export CRITICALCARE_RUNTIME_DIR="$RUNTIME"
 if [[ -z "${TESSDATA_PREFIX:-}" && -s "$RUNTIME/tessdata/eng.traineddata" ]]; then
@@ -15,8 +20,10 @@ unset PGHOSTADDR PGSERVICE
 export PGHOST="$SOCKET_DIR" PGPORT=55432 PGUSER=criticalcare
 export DATABASE_URL=postgresql+psycopg:///criticalcare
 export NEXT_TELEMETRY_DISABLED=1
-WEB_URL=http://127.0.0.1:3000
-API_URL=http://127.0.0.1:8765
+WEB_PORT="${CRITICALCARE_WEB_PORT:-3010}"
+API_PORT="${CRITICALCARE_API_PORT:-8775}"
+WEB_URL="http://127.0.0.1:${WEB_PORT}"
+API_URL="http://127.0.0.1:${API_PORT}"
 
 find_postgres() {
   local candidate
@@ -36,7 +43,7 @@ start_database() {
   mkdir -p "$SOCKET_DIR"
   chmod 700 "$SOCKET_DIR"
   if [[ ! -f "$PGDATA/PG_VERSION" ]]; then
-    "$PG_BIN/initdb" -D "$PGDATA" --username="$PGUSER" --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
+    LC_ALL=C "$PG_BIN/initdb" -D "$PGDATA" --username="$PGUSER" --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
   fi
   if ! "$PG_BIN/pg_ctl" -D "$PGDATA" status >/dev/null 2>&1; then
     mkdir -p "$RUNTIME/postgres-logs"
@@ -46,7 +53,7 @@ start_database() {
     fi
     "$ROOT/backend/.venv/bin/python" "$ROOT/backend/critical_app/service_logs.py" \
       --archive-postgres-startup "$RUNTIME/postgres.log"
-    "$PG_BIN/pg_ctl" -D "$PGDATA" -l "$RUNTIME/postgres.log" \
+    LC_ALL=C "$PG_BIN/pg_ctl" -D "$PGDATA" -l "$RUNTIME/postgres.log" \
       -o "-h '' -p $PGPORT -k '$SOCKET_DIR' -c unix_socket_permissions=0700 $PG_LOG_OPTIONS" -w start
   fi
   if [[ "$("$PG_BIN/psql" -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = 'criticalcare'")" != "1" ]]; then
@@ -55,7 +62,7 @@ start_database() {
 }
 
 migrate_database() {
-  (cd "$ROOT/backend" && .venv/bin/alembic upgrade head)
+  (cd "$ROOT/backend" && .venv/bin/python -m alembic upgrade head)
   "$ROOT/backend/.venv/bin/python" "$ROOT/scripts/source_catalog.py"
 }
 
@@ -82,9 +89,14 @@ start_service() {
   if [[ -f "$pid_file" ]] && owned_process "$(cat "$pid_file")" "$service"; then
     return
   fi
-  if [[ -n "$port" ]] && lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
-    echo "Port $port is already occupied. Free the port before starting $service." >&2
-    return 1
+  if [[ -n "$port" ]]; then
+    local occupying_pid occupying_cwd
+    occupying_pid="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$occupying_pid" ]]; then
+      occupying_cwd="$(lsof -a -p "$occupying_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1 || true)"
+      echo "Port $port is already occupied by PID $occupying_pid (cwd: ${occupying_cwd:-unknown}). Free the port before starting $service." >&2
+      return 1
+    fi
   fi
   if [[ "$service" == worker ]]; then
     service_dir=backend

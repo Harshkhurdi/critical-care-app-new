@@ -39,6 +39,15 @@ from critical_app.document_extract import GeMDeliveryContext, bind_gem_delivery_
     ("अस्पताल, हरियाणा", "", "verified", "haryana"),
     ("अस्पताल उत्तराखण्ड", "", "verified", "uttarakhand"),
     ("Store, उत्तर प्रदेश, Haryana", "", "unknown", None),
+    ("160030, GMCH Sector 32", "", "verified", "chandigarh"),
+    ("151203, GGSMCH Faridkot", "", "verified", "punjab"),
+    ("175008, SLBSGMCH Nerchowk", "", "verified", "himachal-pradesh"),
+    ("176001, RPGMC Tanda", "", "verified", "himachal-pradesh"),
+    ("176310, GMC Chamba", "", "verified", "himachal-pradesh"),
+    ("248001, GDMC Dehradun", "", "verified", "uttarakhand"),
+    ("263139, GMC Haldwani", "", "verified", "uttarakhand"),
+    ("Medical Store, Mohali", "", "verified", "punjab"),
+    ("Civil Hospital, Rewari", "", "verified", "haryana"),
 ])
 def test_delivery_geography_requires_address_evidence(address, office, status, region):
     result = classify_delivery(address, office)
@@ -187,3 +196,160 @@ def test_real_gem_multi_page_quantities_retain_item_scope():
     assert len(findings["destinations"]) == 82
     assert all(row.get("item_description") in by_item for row in findings["destinations"])
     assert sum(row["quantity"] for row in findings["destinations"]) == 914
+    assert all(row["geography"]["status"] == "outside" and row["geography"]["state"] == "Gujarat"
+               for row in findings["destinations"])
+
+
+def test_contractual_scc_delivery_clause_resolves_single_item_cover():
+    with pymupdf.open() as document:
+        cover = document.new_page()
+        cover.insert_text((40, 50), "JAMMU AND KASHMIR MEDICAL SUPPLIES CORPORATION LTD.")
+        cover.insert_text((40, 75), "BID REFERENCE : JKMSCL/Criticalcare/2025-26/New/02")
+        cover.insert_text((40, 100), "Supply and Installation of Multichannel Monitor (200 Nos)")
+        cover.insert_text((40, 125), "LAST DATE AND TIME FOR SUBMISSION OF BIDS : 27.05.2026 upto 11.00 A.M.")
+        scc = document.new_page()
+        scc.insert_text((40, 60), "GCC 25.1 The delivery shall be made at Jammu and Kashmir Medical")
+        scc.insert_text((40, 80), "Supplies Corporation Limited, Regional Drug Ware House, Bemina")
+        scc.insert_text((40, 100), "Srinagar. Jammu and Kashmir 190018.")
+        findings = extract_document(document.tobytes(), "pdf", allow_ocr=False)
+    assert len(findings["destinations"]) == 1
+    destination = findings["destinations"][0]
+    assert destination["geography"]["status"] == "verified"
+    assert destination["geography"]["region_key"] == "jammu-and-kashmir"
+    assert destination["pin_code"] == "190018"
+    assert destination["item_description"] == "Multichannel Monitor"
+    assert destination["quantity"] == 200
+
+
+def test_real_jkmscl_original_extracts_contractual_warehouse_without_truncation():
+    retained = Path(__file__).resolve().parents[2] / ".runtime" / "documents" / "60"
+    source = next(retained.glob("6085025f1c41*"), None)
+    if source is None:
+        pytest.skip("The retained official JKMSCL notice is unavailable.")
+    findings = extract_document(source.read_bytes(), "pdf", allow_ocr=False)
+    assert findings["fields"]["bid_reference"]["value"] == "JKMSCL/Criticalcare/2025-26/New/02"
+    assert not any("was capped" in note for note in findings["notes"])
+    assert len(findings["destinations"]) == 1
+    destination = findings["destinations"][0]
+    assert destination["geography"]["region_key"] == "jammu-and-kashmir"
+    assert destination["pin_code"] == "190018"
+    assert destination["item_description"] == "Multichannel Monitor"
+    assert destination["quantity"] == 200
+
+
+def test_split_quantity_header_does_not_emit_stray_q_destination():
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((40, 50), "Bid Number: GEM/2026/B/8107271")
+        page.insert_text((40, 80), "Consignee Address")
+        page.insert_text((40, 96), "Q")
+        page.insert_text((40, 110), "Consignee Address")
+        page.insert_text((40, 126), "Qua")
+        page.insert_text((40, 150), "Consignee Address: 400012, Parel, Mumbai, Maharashtra")
+        findings = extract_document(document.tobytes(), "pdf", allow_ocr=False)
+    assert [row["address"] for row in findings["destinations"]] == ["400012, Parel, Mumbai, Maharashtra"]
+    assert findings["destinations"][0]["geography"]["status"] == "outside"
+
+
+def test_contractual_ut_supply_clause_and_blank_delivery_line_rejection():
+    with pymupdf.open() as document:
+        page1 = document.new_page()
+        page1.insert_text((40, 50), "Delivery location: ___________________________________.")
+        page2 = document.new_page()
+        page2.insert_text((40, 60), "The Supplier shall make supplies specifying the quantity required")
+        page2.insert_text((40, 80), "to be supplied at a specific location/ locations within the UT of")
+        page2.insert_text((40, 100), "Jammu and Kashmir.")
+        findings = extract_document(document.tobytes(), "pdf", allow_ocr=False)
+    assert len(findings["destinations"]) == 1
+    dest = findings["destinations"][0]
+    assert dest["address"] == "UT of Jammu and Kashmir"
+    assert dest["geography"]["status"] == "verified"
+    assert dest["geography"]["region_key"] == "jammu-and-kashmir"
+
+
+def test_real_jkmscl_689_and_hll_hp_mgps_and_8270646_originals():
+    docs = Path(__file__).resolve().parents[2] / ".runtime" / "documents"
+    jkmscl = next((docs / "eb").glob("ebbe1db57239*"), None)
+    if jkmscl is not None:
+        findings = extract_document(jkmscl.read_bytes(), "pdf", allow_ocr=False)
+        assert findings["fields"]["bid_reference"]["value"] == "NIT/JKMSCL/M&E/2026/689"
+        assert len(findings["destinations"]) == 1
+        assert findings["destinations"][0]["geography"]["region_key"] == "jammu-and-kashmir"
+    hll = next((docs / "7a").glob("7a6e7a1efd6c*"), None)
+    if hll is not None:
+        findings = extract_document(hll.read_bytes(), "pdf", allow_ocr=False)
+        assert findings["items"] == []
+        assert len(findings["destinations"]) == 30
+        assert all(d["geography"]["region_key"] == "himachal-pradesh" for d in findings["destinations"])
+    bemina = next((docs / "d8").glob("d803e7b80db5*"), None)
+    if bemina is not None:
+        findings = extract_document(bemina.read_bytes(), "pdf", allow_ocr=False)
+        assert len(findings["destinations"]) == 29
+        assert all(d["geography"]["region_key"] == "jammu-and-kashmir" for d in findings["destinations"])
+
+
+def test_multiline_consignee_block_and_toc_filtering():
+    with pymupdf.open() as document:
+        toc = document.new_page()
+        toc.insert_text((40, 50), "Consignee Address")
+        toc.insert_text((40, 68), "58")
+        toc.insert_text((40, 90), "CONSIGNEE ADDRESS")
+        toc.insert_text((40, 108), "S.no")
+        atc = document.new_page()
+        atc.insert_text((40, 50), "DELIVERY LOCATION")
+        atc.insert_text((40, 68), "GMERS GENERAL HOSPITAL,VADNAGAR")
+        atc.insert_text((40, 86), "SIPOR ROAD,KHARVAD MEDAN,")
+        atc.insert_text((40, 104), "VADNAGAR-384355")
+        atc.insert_text((40, 122), ".")
+        atc.insert_text((40, 144), "3. Buyer Added Bid Specific ATC")
+        findings = extract_document(document.tobytes(), "pdf", allow_ocr=False)
+    assert len(findings["destinations"]) == 1
+    dest = findings["destinations"][0]
+    assert dest["location"] == "Page 2"
+    assert dest["pin_code"] == "384355"
+    assert dest["geography"]["status"] == "outside"
+    assert dest["geography"]["state"] == "Gujarat"
+    assert dest["geography"]["district"] == "Mahesana"
+
+
+def test_real_phase11_recoverable_delivery_originals():
+    docs = Path(__file__).resolve().parents[2] / ".runtime" / "documents"
+    kanpur = next((docs / "3c").glob("3c2a7e7678cd*"), None)
+    if kanpur is not None:
+        findings = extract_document(kanpur.read_bytes(), "pdf", allow_ocr=False)
+        assert findings["fields"]["bid_reference"]["value"] == "GEM/2026/B/8313379"
+        assert len(findings["destinations"]) == 1
+        assert findings["destinations"][0]["pin_code"] == "208002"
+        assert findings["destinations"][0]["geography"]["status"] == "outside"
+        assert findings["destinations"][0]["geography"]["state"] == "Uttar Pradesh"
+    vadnagar = next((docs / "b7").glob("b72252552fa1*"), None)
+    if vadnagar is not None:
+        findings = extract_document(vadnagar.read_bytes(), "pdf", allow_ocr=False)
+        assert findings["fields"]["bid_reference"]["value"] == "GEM/2026/B/8289153"
+        assert len(findings["destinations"]) == 2
+        assert all(d["geography"]["status"] == "outside" and d["geography"]["state"] == "Gujarat"
+                   for d in findings["destinations"])
+        assert {d["pin_code"] for d in findings["destinations"]} == {"384001", "384355"}
+
+
+def test_consignee_table_heading_guard_and_phase12_esic_joka_original():
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((40, 50), "Delivery Period")
+        page.insert_text((40, 68), "Consignee Address")
+        page.insert_text((40, 86), "Qualification Criteria")
+        findings = extract_document(document.tobytes(), "pdf", allow_ocr=False)
+    assert findings["destinations"] == []
+
+    docs = Path(__file__).resolve().parents[2] / ".runtime" / "documents"
+    joka = next((docs / "6c").glob("6c6189a379*"), None)
+    if joka is not None:
+        findings = extract_document(joka.read_bytes(), "pdf", allow_ocr=False)
+        assert findings["fields"]["bid_reference"]["value"] == "GEM/2026/B/8313497"
+        assert len(findings["destinations"]) == 1
+        dest = findings["destinations"][0]
+        assert dest["pin_code"] == "700104"
+        assert dest["geography"]["status"] == "outside"
+        assert dest["geography"]["state"] == "West Bengal"
+        assert dest["geography"]["district"] == "South 24 Parganas"
+        assert dest["geography"]["institution"] == "ESIC Medical College and Hospital Joka"

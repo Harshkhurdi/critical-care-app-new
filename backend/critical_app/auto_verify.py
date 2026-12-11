@@ -22,7 +22,7 @@ from critical_app.adapters.nic_chamba import REFERENCE as CHAMBA_REFERENCE, SOUR
 from critical_app.adapters.types import FetchError
 from critical_app.auto_verify_evidence import evidence, explicit_deadline, mark_conflict, persist_document, publication_stamp
 from critical_app.auto_verify_sources import (
-    AUTOMATIC_SOURCES, BILASPUR_LISTINGS, INSTITUTION_LISTINGS, IST, RISHIKESH_LISTING,
+    AUTOMATIC_SOURCES, BILASPUR_LISTINGS, HLL_LISTING, HLL_LISTINGS, INSTITUTION_LISTINGS, IST, RISHIKESH_LISTING,
     document_route, fetch_listing, indian_deadline, retrieve_document,
 )
 from critical_app.database import database_engine
@@ -31,60 +31,510 @@ from critical_app.documents import document_space_available, read_protected_orig
 from critical_app.processing_metrics import measure, measure_job
 from critical_app.reverse_auction import check_result as check_auction_result
 from critical_app.submission_windows import record_submission_window
-from critical_app.verification_recovery import classify_recovery, eligible_stages, gap_report
+from critical_app.verification_recovery import (
+    BULK_RECOVERY_GUARDS_SQL, BULK_RETRY_STAGE_SQL, HUMAN as RECOVERY_HUMAN, MAX_RETRY_ATTEMPTS,
+    NON_QUALIFYING_BOQ_SQL, OUTSIDE_TARGET_SQL, RECOVERY_WINDOW_SQL, REVERSE_AUCTION_SQL,
+    STAGES as RECOVERY_STAGES_SQL, TRANSIENT as RECOVERY_TRANSIENT,
+    classify_recovery, eligible_stages, gap_report,
+)
 
 router = APIRouter(prefix="/verification")
 log = logging.getLogger(__name__)
 
+QUEUE_CONTROL_CACHE_KEY = "__control__:verification_queue"
+ANTI_STARVATION_PROMOTION_HOURS = 6
+PRIORITY_LABELS = {1: "urgent", 2: "potential_commercial", 3: "unresolved", 4: "historical"}
+FULL_CHECK_ACTIONS = {
+    "verify", "verify_eligible", "verify_all_eligible", "verify_target_candidates",
+    "verify_likely_active", "verify_deadline_unknown", "verify_recently_discovered",
+    "verify_source", "retry_incomplete", "verify_closest",
+}
+ACTION_ALIASES = {
+    "verify_all_eligible": "verify_eligible",
+    "retry_eligible_failures": "retry_failures",
+    "reprocess_saved_documents": "reprocess_saved",
+}
+SCOPE_TO_ACTION = {
+    "all_eligible": "verify_eligible",
+    "target_candidates": "verify_target_candidates",
+    "likely_active": "verify_likely_active",
+    "deadline_unknown": "verify_deadline_unknown",
+    "recently_discovered": "verify_recently_discovered",
+    "verify_source": "verify_source",
+    "source": "verify_source",
+}
+TRANSIENT_ERROR_CODES = set(RECOVERY_TRANSIENT) | {"HTTP_ERROR", "UNEXPECTED_RESPONSE"}
+RECOVERABLE_SAVED_CODES = {"DOCUMENT_ERROR", "PARSE_ERROR", "EXTRACTION_FAILED", "ITEM_UNCONFIRMED", "VERIFICATION_ERROR"}
+WAITING_EXTERNAL_CODES = set(RECOVERY_HUMAN) | {
+    "LOW_DISK_SPACE", "UNSUPPORTED_ROUTE", "UNSUPPORTED_PAGE", "LISTING_UNCONFIRMED", "EFFECTIVE_TIME_UNCONFIRMED",
+}
+BUYER_CLARIFICATION_CODES = {"MATERIAL_AMENDMENT_REVIEW"}
+HUMAN_ACTION_CODES = {
+    "FIELD_CONFLICT", "AMENDMENT_REVIEW", "AMENDMENT_DATE_UNVERIFIED", "AMENDMENT_DEADLINE_UNVERIFIED",
+    "IDENTITY_MISMATCH", "IDENTITY_UNCONFIRMED", "DUPLICATE_REFERENCE", "DEADLINE_UNVERIFIED",
+    "TERMINAL_STATUS_UNRESOLVED", "RA_STAGE_UNVERIFIED", "PAUSED",
+}
+FINAL_DISPOSITION_CODES = {"EXCLUDED", "INSTITUTION_EXCLUDED", "CANCELLED"}
+BULK_STAGE_HOLD_CODES = sorted(
+    WAITING_EXTERNAL_CODES | BUYER_CLARIFICATION_CODES | HUMAN_ACTION_CODES | FINAL_DISPOSITION_CODES
+    | {"BUYER_CLARIFICATION"}
+)
+
+FRESH_OFFICIAL_CHANGE_SQL = """(
+    EXISTS(
+        SELECT FROM verification_listing_changes c
+        WHERE c.tender_id=t.id AND NOT EXISTS(
+            SELECT FROM verification_jobs j WHERE j.tender_id=t.id AND j.action<>'reprocess_saved' AND j.created_at > c.changed_at
+        )
+    )
+    OR EXISTS(
+        SELECT FROM source_observations o
+        WHERE o.tender_id=t.id AND o.legal_change_at IS NOT NULL AND NOT EXISTS(
+            SELECT FROM verification_jobs j WHERE j.tender_id=t.id AND j.action<>'reprocess_saved' AND j.created_at > o.legal_change_at
+        )
+    )
+)"""
+
+RECENT_GEM_ONGOING_SQL = """EXISTS(
+    SELECT FROM source_observations o
+    WHERE o.tender_id=t.id AND o.source_key='gem'
+      AND o.listing_url='https://bidplus.gem.gov.in/all-bids'
+      AND coalesce(o.reappeared_at, o.observed_at) >= now() - interval '3 days'
+      AND coalesce(o.payload->>'listed_extension_date', o.payload->>'listed_end_date', o.payload->>'listed_closing')
+          ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+      AND left(coalesce(o.payload->>'listed_extension_date', o.payload->>'listed_end_date', o.payload->>'listed_closing'), 10)::date
+          >= (now() AT TIME ZONE 'Asia/Kolkata')::date
+)"""
+
+
+def priority_tier_sql(action_expr: str = "NULL") -> str:
+    return f"""CASE
+        WHEN {action_expr} = 'reprocess_saved' THEN 4
+        WHEN t.procurement_status IN ('closed','cancelled','withdrawn')
+             OR (t.deadline_verified AND t.deadline <= now())
+             OR (NOT t.deadline_verified AND t.deadline_date IS NOT NULL
+                 AND t.deadline_date < (now() AT TIME ZONE 'Asia/Kolkata')::date
+                 AND NOT {FRESH_OFFICIAL_CHANGE_SQL})
+             OR ({OUTSIDE_TARGET_SQL} AND NOT {FRESH_OFFICIAL_CHANGE_SQL}) THEN 4
+        WHEN (
+            (t.deadline_verified AND t.deadline > now() AND t.deadline <= now() + interval '7 days')
+            OR (t.deadline_date IS NOT NULL
+                AND t.deadline_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date
+                AND t.deadline_date <= (now() AT TIME ZONE 'Asia/Kolkata')::date + 7)
+            OR {FRESH_OFFICIAL_CHANGE_SQL}
+            OR EXISTS(SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id)
+            OR {action_expr} IN ('recheck_status','recheck_corrigenda')
+        ) THEN 1
+        WHEN (
+            EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id)
+            OR EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed')
+            OR t.procurement_status = 'open'
+            OR {RECENT_GEM_ONGOING_SQL}
+            OR t.first_seen >= now() - interval '7 days'
+        ) THEN 2
+        ELSE 3
+    END"""
+
+
+def starvation_promoted_sql(action_expr: str = "j.action", created_expr: str = "j.created_at") -> str:
+    """True when a lower-priority queued job has waited past the anti-starvation threshold."""
+    return (
+        f"({created_expr} <= clock_timestamp() - interval '{ANTI_STARVATION_PROMOTION_HOURS} hours'"
+        f" AND {priority_tier_sql(action_expr)} > 1)"
+    )
+
+
+def effective_priority_tier_sql(action_expr: str = "j.action", created_expr: str = "j.created_at") -> str:
+    return f"CASE WHEN {starvation_promoted_sql(action_expr, created_expr)} THEN 1 ELSE {priority_tier_sql(action_expr)} END"
+
+
+def is_verification_paused(conn) -> bool:
+    row = conn.execute(
+        text("SELECT payload FROM verification_source_cache WHERE cache_key=:key"),
+        {"key": QUEUE_CONTROL_CACHE_KEY},
+    ).mappings().first()
+    return bool(row and isinstance(row["payload"], dict) and row["payload"].get("paused"))
+
+
+def set_verification_paused(conn, paused: bool) -> None:
+    payload = json.dumps({"paused": bool(paused), "updated_at": datetime.now(timezone.utc).isoformat()})
+    conn.execute(text("""
+        INSERT INTO verification_source_cache(cache_key, checked_at, payload, digest)
+        VALUES (:key, clock_timestamp(), CAST(:payload AS jsonb), 'control')
+        ON CONFLICT (cache_key) DO UPDATE SET checked_at=excluded.checked_at, payload=excluded.payload
+    """), {"key": QUEUE_CONTROL_CACHE_KEY, "payload": payload})
+
+
+def classify_job_error(
+    state: str,
+    error_code: str | None,
+    steps: list[dict],
+    *,
+    has_saved_original: bool = False,
+    reason: str = "",
+    final_tender_state: bool = False,
+) -> str | None:
+    if state == "complete":
+        return "final_disposition"
+    if state in {"queued", "running"}:
+        return "human_action" if error_code == "PAUSED" else None
+    codes = [code for code in [error_code, *(step.get("code") for step in steps)] if code]
+    lower_reason = (reason or "").lower()
+    if error_code in FINAL_DISPOSITION_CODES:
+        return "final_disposition"
+    if any(code in BUYER_CLARIFICATION_CODES for code in codes) or (
+        "buyer clarification" in lower_reason or "amended terms" in lower_reason or "material terms" in lower_reason
+    ):
+        return "buyer_clarification"
+    if any(code in TRANSIENT_ERROR_CODES for code in codes):
+        return "automatically_retryable"
+    if has_saved_original and any(code in RECOVERABLE_SAVED_CODES for code in codes):
+        return "recoverable_saved"
+    if any(code in WAITING_EXTERNAL_CODES for code in codes):
+        return "waiting_external"
+    if any(code in HUMAN_ACTION_CODES for code in codes) or (
+        "conflict" in lower_reason or "manual review" in lower_reason or "amendment" in lower_reason
+    ):
+        return "human_action"
+    if final_tender_state:
+        return "final_disposition"
+    if has_saved_original and state in {"partial", "failed"}:
+        return "recoverable_saved"
+    return "waiting_external" if state == "blocked" else "human_action"
+
 
 class VerificationRequest(BaseModel):
-    action: Literal["verify","verify_eligible","retry_incomplete","recheck_status","recheck_corrigenda",
-                    "retry_failures","resume_incomplete","verify_closest","reprocess_saved"]
+    action: Literal[
+        "verify", "verify_eligible", "verify_all_eligible",
+        "verify_target_candidates", "verify_likely_active",
+        "verify_deadline_unknown", "verify_recently_discovered",
+        "verify_source",
+        "retry_incomplete", "recheck_status", "recheck_corrigenda",
+        "retry_failures", "retry_eligible_failures", "resume_incomplete",
+        "verify_closest", "reprocess_saved", "reprocess_saved_documents",
+        "pause_verification", "resume_verification", "cancel_verification",
+        "reconcile_queue",
+    ]
+    scope: Literal[
+        "all_eligible", "target_candidates", "likely_active",
+        "deadline_unknown", "recently_discovered", "verify_source", "source",
+    ] | None = None
     tender_id: UUID | None = None
+    source_key: str | None = Field(default=None, min_length=1, max_length=80)
     limit: int = Field(250, ge=1, le=250)
 
     @model_validator(mode="after")
     def require_record(self):
         if self.action == "verify" and not self.tender_id:
             raise ValueError("Select a tender to verify.")
+        if (self.action == "verify_source" or self.scope in {"verify_source", "source"}) and not self.source_key:
+            raise ValueError("Select a source_key to verify.")
         return self
+
+
+# Recovery stages are based on the latest attempt for each kind and URL.
+RECONCILIATION_CANDIDATES_SQL = RECOVERY_STAGES_SQL + f"""
+        , latest_job AS (
+            SELECT DISTINCT ON (tender_id) id, tender_id, state, error_code, action, finished_at
+            FROM verification_jobs
+            WHERE action <> 'reprocess_saved' AND (CAST(:tender AS uuid) IS NULL OR tender_id=:tender)
+            ORDER BY tender_id, id DESC
+        ), retryable_stages AS (
+            SELECT s.tender_id, s.kind, s.url
+            FROM stages s
+            LEFT JOIN scan_hosts h ON h.host = split_part(s.url, '/', 3)
+            WHERE s.code = ANY(:transient)
+              AND s.state IN ('failed','partial','blocked')
+              AND s.transient_attempts < :retry_limit
+              AND {BULK_RETRY_STAGE_SQL}
+              AND s.url LIKE 'https://%'
+              AND h.block_code IS NULL
+              AND (h.next_allowed IS NULL OR h.next_allowed <= now())
+        ), candidates AS (
+            SELECT t.id,
+                {priority_tier_sql("'verify'")} AS priority_tier,
+                t.deadline,
+                CASE
+                    WHEN {FRESH_OFFICIAL_CHANGE_SQL} THEN 'reopened'
+                    WHEN lj.id IS NULL THEN 'stranded'
+                    ELSE 'retryable'
+                END AS reconcile_kind
+            FROM tenders t
+            LEFT JOIN sources s ON s.key = t.source_key
+            LEFT JOIN latest_job lj ON lj.tender_id = t.id
+            LEFT JOIN scan_hosts sh ON sh.host = split_part(t.url, '/', 3)
+            WHERE (CAST(:tender AS uuid) IS NULL OR t.id=:tender)
+              AND t.review_state <> 'excluded'
+              AND coalesce(s.status, '') <> 'disabled'
+              AND (t.source_key = ANY(:sources) OR EXISTS(
+                  SELECT FROM source_observations o WHERE o.tender_id=t.id AND o.source_key=ANY(:sources)
+              ))
+              AND NOT EXISTS(
+                  SELECT FROM verification_jobs live WHERE live.tender_id=t.id AND live.state IN ('queued','running')
+              )
+              AND (
+                  {FRESH_OFFICIAL_CHANGE_SQL}
+                  OR (
+                      {RECOVERY_WINDOW_SQL}
+                      AND {BULK_RECOVERY_GUARDS_SQL}
+                      AND coalesce(sh.block_code, '') = ''
+                      AND (
+                          (lj.id IS NULL AND NOT (
+                              {REVERSE_AUCTION_SQL}
+                              AND EXISTS(SELECT FROM verification_jobs anyj WHERE anyj.tender_id=t.id)
+                          ))
+                          OR (
+                              lj.id IS NOT NULL
+                              AND lj.state IN ('failed','partial','blocked')
+                              AND lj.error_code = ANY(:transient)
+                              AND NOT ({REVERSE_AUCTION_SQL})
+                              AND EXISTS(SELECT FROM retryable_stages s WHERE s.tender_id=t.id)
+                          )
+                      )
+                  )
+              )
+        )
+"""
+
+
+def reconciliation_parameters(tender_id=None):
+    return {
+        "sources": list(AUTOMATIC_SOURCES),
+        "transient": list(TRANSIENT_ERROR_CODES),
+        "retry_limit": MAX_RETRY_ATTEMPTS,
+        "tender": tender_id,
+    }
+
+
+def reconcile_unverified_candidates(
+    conn=None, *, limit: int = 100, dry_run: bool = False, operator_request: bool = False,
+) -> dict:
+    """Detect and queue safe automatic verification candidates with bounded retries."""
+    if conn is None:
+        with database_engine().begin() as owned_conn:
+            return reconcile_unverified_candidates(
+                owned_conn, limit=limit, dry_run=dry_run, operator_request=operator_request,
+            )
+
+    if not dry_run:
+        conn.execute(text("SELECT pg_advisory_xact_lock(712054303)"))
+    paused = is_verification_paused(conn)
+    if paused and not (dry_run or operator_request):
+        return {"eligible": 0, "queued": 0, "reopened": 0, "stranded": 0, "retryable": 0, "paused": True}
+
+    reported_total = ", count(*) OVER () AS total_eligible" if operator_request else ""
+    rows = conn.execute(text(RECONCILIATION_CANDIDATES_SQL + f"""
+        SELECT c.id, c.reconcile_kind, CASE WHEN c.reconcile_kind = 'retryable' THEN (
+            SELECT jsonb_agg(jsonb_build_object('kind', s.kind, 'url', s.url) ORDER BY s.kind, s.url)
+            FROM retryable_stages s WHERE s.tender_id=c.id
+        ) END AS retry_stages{reported_total}
+        FROM candidates c
+        ORDER BY c.priority_tier ASC, c.deadline ASC NULLS LAST, c.id ASC
+        LIMIT :limit
+    """), {**reconciliation_parameters(), "limit": limit}).mappings().all()
+
+    eligible = rows[0]["total_eligible"] if rows and operator_request else len(rows)
+    reopened = sum(1 for row in rows if row["reconcile_kind"] == "reopened")
+    stranded = sum(1 for row in rows if row["reconcile_kind"] == "stranded")
+    retryable = sum(1 for row in rows if row["reconcile_kind"] == "retryable")
+    if dry_run:
+        return {
+            "eligible": eligible, "queued": 0, "reopened": reopened,
+            "stranded": stranded, "retryable": retryable, "paused": paused,
+        }
+
+    queued = 0
+    for row in rows:
+        reason = (
+            "Authentic official listing change or deadline extension arrived. Reopening verification."
+            if row["reconcile_kind"] == "reopened"
+            else "Retryable verification stage reconciled automatically."
+            if row["reconcile_kind"] == "retryable"
+            else "Stranded eligible candidate reconciled automatically for official verification."
+        )
+        is_retry = row["reconcile_kind"] == "retryable"
+        inserted = conn.scalar(text("""
+            INSERT INTO verification_jobs(tender_id, action, initialized, error_code, reason)
+            VALUES (:tender, :action, :initialized, :error_code, :reason)
+            ON CONFLICT DO NOTHING RETURNING id
+        """), {
+            "tender": row["id"],
+            "action": "retry_failures" if is_retry else "verify",
+            "initialized": is_retry,
+            "error_code": "PAUSED" if paused else None,
+            "reason": "Verification paused by operator." if paused else reason,
+        })
+        if inserted:
+            for stage in row["retry_stages"] or []:
+                add_step(conn, inserted, stage["kind"], stage["url"])
+            queued += 1
+    return {
+        "eligible": eligible, "queued": queued, "reopened": reopened,
+        "stranded": stranded, "retryable": retryable, "paused": paused,
+    }
 
 
 @router.post("/jobs")
 def enqueue(request: VerificationRequest):
-    parameters = {"tender": request.tender_id,"action":request.action,"sources":list(AUTOMATIC_SOURCES),
-                  "version": PARSER_VERSION, "limit": request.limit}
+    action = ACTION_ALIASES.get(request.action, request.action)
+    if action == "verify_eligible" and request.scope:
+        action = SCOPE_TO_ACTION[request.scope]
+
     with database_engine().begin() as conn:
+        if action == "verify_eligible" and request.tender_id is None:
+            outcome = reconcile_unverified_candidates(conn, limit=request.limit, operator_request=True)
+            return {"eligible": outcome["eligible"], "queued": outcome["queued"]}
+
         conn.execute(text("SELECT pg_advisory_xact_lock(712054303)"))
-        if request.tender_id and not conn.scalar(text("SELECT 1 FROM tenders WHERE id=:tender"),parameters):
-            raise HTTPException(404,"Tender record not found.")
-        if request.action in {"retry_failures", "resume_incomplete"}:
+        if request.tender_id and not conn.scalar(text("SELECT 1 FROM tenders WHERE id=:tender"), {"tender": request.tender_id}):
+            raise HTTPException(404, "Tender record not found.")
+
+        if action == "pause_verification":
+            if request.tender_id is None:
+                set_verification_paused(conn, True)
+            affected = conn.execute(text("""
+                UPDATE verification_jobs
+                SET error_code='PAUSED', reason='Verification paused by operator.'
+                WHERE state='queued' AND coalesce(error_code,'') <> 'PAUSED'
+                  AND (CAST(:tender AS uuid) IS NULL OR tender_id=:tender)
+            """), {"tender": request.tender_id}).rowcount
+            return {"eligible": affected, "queued": 0, "affected": affected, "paused": True, "action": action}
+
+        if action == "resume_verification":
+            if request.tender_id is None:
+                set_verification_paused(conn, False)
+            resumed = conn.execute(text("""
+                UPDATE verification_jobs
+                SET error_code=NULL, not_before=clock_timestamp(), reason='Verification resumed by operator.'
+                WHERE state='queued' AND error_code='PAUSED'
+                  AND (CAST(:tender AS uuid) IS NULL OR tender_id=:tender)
+            """), {"tender": request.tender_id}).rowcount
+            return {"eligible": resumed, "queued": resumed, "affected": resumed, "paused": False, "action": action}
+
+        if action == "cancel_verification":
+            cancelled = conn.execute(text("""
+                UPDATE verification_jobs
+                SET state='partial', error_code='CANCELLED', reason='Verification cancelled by operator.',
+                    lease_token=NULL, lease_until=NULL, finished_at=clock_timestamp()
+                WHERE state IN ('queued','running')
+                  AND (CAST(:tender AS uuid) IS NULL OR tender_id=:tender)
+            """), {"tender": request.tender_id}).rowcount
+            if request.tender_id is None:
+                set_verification_paused(conn, False)
+            return {
+                "eligible": cancelled, "queued": 0, "affected": cancelled,
+                "paused": is_verification_paused(conn), "action": action,
+            }
+
+        if action == "reconcile_queue":
+            outcome = reconcile_unverified_candidates(conn, limit=request.limit)
+            return {"eligible": outcome["eligible"], "queued": outcome["queued"]}
+
+        queue_paused = is_verification_paused(conn)
+        if action in {"retry_failures", "resume_incomplete"}:
             groups = defaultdict(list)
-            for step in eligible_stages(conn, request.tender_id, include_unreached=request.action=="resume_incomplete",
-                                        limit=request.limit):
+            for step in eligible_stages(
+                conn, request.tender_id, bulk_hold_codes=BULK_STAGE_HOLD_CODES,
+                include_unreached=action == "resume_incomplete", limit=request.limit,
+            ):
                 groups[step["tender_id"]].append(step)
             queued = 0
             for tender, steps in groups.items():
-                job_id = conn.scalar(text("""INSERT INTO verification_jobs(tender_id,action,initialized,reason)
-                    VALUES(:tender,:action,true,'Waiting to retry the remaining eligible stages.')
-                    ON CONFLICT DO NOTHING RETURNING id"""), {"tender":tender,"action":request.action})
+                job_id = conn.scalar(text("""INSERT INTO verification_jobs(tender_id,action,initialized,reason,error_code)
+                    VALUES(:tender,:action,true,:reason,:code)
+                    ON CONFLICT DO NOTHING RETURNING id"""), {
+                        "tender": tender, "action": action,
+                        "reason": "Verification paused by operator." if queue_paused else "Waiting to retry the remaining eligible stages.",
+                        "code": "PAUSED" if queue_paused else None,
+                    })
                 if not job_id:
                     continue
                 for step in steps:
                     add_step(conn, job_id, step["kind"], step["url"])
                 queued += 1
-            return {"eligible":len(groups),"queued":queued}
-        rows = conn.execute(text("""
+            return {"eligible": len(groups), "queued": queued}
+
+        if action == "verify_source":
+            if not conn.scalar(text("SELECT 1 FROM sources WHERE key=:source"), {"source": request.source_key}):
+                raise HTTPException(404, "Source not found.")
+
+        parameters = {
+            "tender": request.tender_id, "action": action, "sources": list(AUTOMATIC_SOURCES),
+            "source_key": request.source_key,
+            "version": PARSER_VERSION, "limit": request.limit,
+            "paused_code": "PAUSED" if queue_paused else None,
+            "paused_reason": "Verification paused by operator." if queue_paused else (
+                f"Per-source re-verification requested for {request.source_key}." if action == "verify_source" else ""
+            ),
+        }
+        rows = conn.execute(text(f"""
             WITH candidates AS MATERIALIZED (
-                SELECT t.id,max(o.payload->>'listed_end_date') AS closing,
+                SELECT t.id,
+                    max(o.payload->>'listed_end_date') AS closing,
                     EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id) AS has_region,
                     (t.procurement_status='open') AS known_open,
                     EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed') AS has_item,
-                    (t.deadline_verified AND coalesce(t.deadline>now(),false)) AS has_future
+                    (t.deadline_verified AND coalesce(t.deadline>now(),false)) AS has_future,
+                    {priority_tier_sql(":action")} AS priority_tier,
+                    t.deadline
                 FROM tenders t LEFT JOIN source_observations o ON o.tender_id=t.id
                 WHERE (CAST(:tender AS uuid) IS NULL OR t.id=:tender)
-                    AND t.review_state<>'excluded' AND t.source_key<>'aiims-jammu'
+                    AND t.review_state<>'excluded'
                     AND (:action IN ('verify','reprocess_saved') OR t.source_key=ANY(:sources) OR o.source_key=ANY(:sources))
+                    AND (:action<>'verify_source' OR (
+                        (t.source_key=:source_key OR EXISTS(
+                            SELECT FROM source_observations o2 WHERE o2.tender_id=t.id AND o2.source_key=:source_key
+                        ))
+                        AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                        AND NOT (t.deadline_verified AND t.deadline<=now())
+                        AND NOT {OUTSIDE_TARGET_SQL}
+                        AND NOT {NON_QUALIFYING_BOQ_SQL}
+                    ))
+                    AND (:action<>'verify_target_candidates' OR (
+                        NOT EXISTS (SELECT FROM active_tenders a WHERE a.id=t.id)
+                        AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                        AND NOT (t.deadline_verified AND t.deadline<=now())
+                        AND NOT {OUTSIDE_TARGET_SQL}
+                        AND NOT {NON_QUALIFYING_BOQ_SQL}
+                        AND (
+                            EXISTS(SELECT FROM current_tender_regions r WHERE r.tender_id=t.id)
+                            OR (
+                                (t.deadline_date IS NULL OR t.deadline_date>=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+                                AND (
+                                    EXISTS(SELECT FROM tender_items i WHERE i.tender_id=t.id AND i.classification='confirmed')
+                                    OR t.procurement_status='open'
+                                    OR {RECENT_GEM_ONGOING_SQL}
+                                )
+                            )
+                        )
+                    ))
+                    AND (:action<>'verify_likely_active' OR (
+                        NOT EXISTS (SELECT FROM active_tenders a WHERE a.id=t.id)
+                        AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                        AND NOT (t.deadline_verified AND t.deadline<=now())
+                        AND NOT {OUTSIDE_TARGET_SQL}
+                        AND NOT {NON_QUALIFYING_BOQ_SQL}
+                        AND NOT (upper(coalesce(t.verified_reference,t.official_id)) LIKE 'GEM/%/R/%')
+                        AND NOT t.auto_verification_conflict
+                        AND (
+                            (t.procurement_status='open' AND t.deadline_date IS NOT NULL
+                             AND t.deadline_date>=(now() AT TIME ZONE 'Asia/Kolkata')::date)
+                            OR {RECENT_GEM_ONGOING_SQL}
+                        )
+                    ))
+                    AND (:action<>'verify_deadline_unknown' OR (
+                        t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                        AND NOT {OUTSIDE_TARGET_SQL}
+                        AND NOT {NON_QUALIFYING_BOQ_SQL}
+                        AND t.deadline IS NULL AND t.deadline_date IS NULL
+                    ))
+                    AND (:action<>'verify_recently_discovered' OR (
+                        NOT EXISTS (SELECT FROM active_tenders a WHERE a.id=t.id)
+                        AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                        AND NOT {OUTSIDE_TARGET_SQL}
+                        AND NOT {NON_QUALIFYING_BOQ_SQL}
+                        AND t.first_seen >= now() - interval '7 days'
+                    ))
                     AND (:action<>'retry_incomplete' OR (SELECT j.state FROM verification_jobs j
                          WHERE j.tender_id=t.id ORDER BY j.id DESC LIMIT 1) IN ('partial','blocked','failed'))
                     AND (:action<>'verify_closest' OR (t.procurement_status IN ('open','unknown') AND
@@ -110,16 +560,21 @@ def enqueue(request: VerificationRequest):
                     ))
                 GROUP BY t.id
             ), queued AS (
-                INSERT INTO verification_jobs(tender_id,action) SELECT id,:action FROM candidates c
+                INSERT INTO verification_jobs(tender_id,action,error_code,reason)
+                SELECT id,:action,:paused_code,:paused_reason FROM candidates c
                 WHERE NOT EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=c.id AND j.state IN ('queued','running'))
-                ORDER BY CASE WHEN :action='verify_closest'
-                    THEN 2*has_region::integer + has_item::integer + has_future::integer + known_open::integer ELSE 0 END DESC,
+                ORDER BY priority_tier ASC,
+                    CASE WHEN :action IN ('verify_closest','verify_target_candidates')
+                        THEN 2*has_region::integer + has_item::integer + has_future::integer + known_open::integer ELSE 0 END DESC,
                     (closing >= to_char(now() AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD')) DESC NULLS LAST,
-                    closing NULLS LAST,id LIMIT :limit ON CONFLICT DO NOTHING RETURNING id
+                    deadline ASC NULLS LAST, closing NULLS LAST, id LIMIT :limit ON CONFLICT DO NOTHING RETURNING id
             )
             SELECT (SELECT count(*) FROM candidates) AS eligible,(SELECT count(*) FROM queued) AS queued
-        """),parameters).mappings().one()
-        return dict(rows)
+        """), parameters).mappings().one()
+        response = dict(rows)
+        if action == "verify_source":
+            response["source_key"] = request.source_key
+        return response
 
 
 @router.get("/gaps")
@@ -127,7 +582,7 @@ def verification_gaps():
     with database_engine().begin() as conn:
         conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         report = gap_report(conn)
-        pending = eligible_stages(conn, include_unreached=True)
+        pending = eligible_stages(conn, bulk_hold_codes=BULK_STAGE_HOLD_CODES, include_unreached=True, limit=None)
     retryable = {row["tender_id"] for row in pending}
     report["summary"]["retryable_tenders"] = len(retryable)
     classify_recovery(report, retryable)
@@ -135,7 +590,7 @@ def verification_gaps():
 
 
 JOB_STAGE_LIMIT = 32
-STAGE_PRIORITY = "CASE WHEN kind='document' THEN 0 WHEN kind IN ('bilaspur_listing','rishikesh_listing') THEN 1 WHEN kind='related' THEN 2 ELSE 3 END"
+STAGE_PRIORITY = "CASE WHEN kind='document' THEN 0 WHEN kind IN ('bilaspur_listing','rishikesh_listing','hll_listing') THEN 1 WHEN kind='related' THEN 2 ELSE 3 END"
 GEM_DEADLINE_CONFLICT = "GeM's current listing timestamp and official document deadline differ."
 MIRROR_DEADLINE_CONFLICT = "An official listing date still disagrees after checking the linked amendments."
 INDEPENDENT_STATUS = {"gte_status": GTE_LISTING, "ra_status": gem.LISTING, "gem_cancellation": gem.LISTING}
@@ -154,6 +609,7 @@ STAGE_CODE_DETAILS = {
     "RA_STAGE_UNVERIFIED": "The official auction schedule is saved. Verify current auction stage and supplier eligibility separately.",
     "MATERIAL_AMENDMENT_REVIEW": "Review the buyer's amended terms and the linked technical documents.",
     "AUTH_REQUIRED": "The official portal requires sign-in.",
+    "CANCELLED": "Verification cancelled by operator.",
     "CAPTCHA_REQUIRED": "The official portal requested human verification.",
     "DEADLINE_UNVERIFIED": "The deadline or its publication date could not be verified.",
     "DOCUMENT_ERROR": "The official document could not be read or parsed.",
@@ -171,6 +627,7 @@ STAGE_CODE_DETAILS = {
     "LISTING_UNCONFIRMED": "The official listing did not establish a unique matching tender.",
     "NETWORK_ERROR": "The official portal connection failed.",
     "PARSE_ERROR": "The official response could not be interpreted.",
+    "PAUSED": "Verification paused by operator.",
     "PERSISTENCE_ERROR": "The stage result could not be saved locally.",
     "RATE_LIMITED": "The official portal requested a pause.",
     "REDIRECT_DISALLOWED": "The official portal redirected the reviewed request.",
@@ -190,6 +647,7 @@ STAGE_COMPLETE_DETAILS = {
     "related": "Dated, tender-specific amendment fields recorded.",
     "bilaspur_listing": "Matching institutional row and its linked notices were checked.",
     "rishikesh_listing": "Matching institutional row and its linked notices were checked.",
+    "hll_listing": "Matching institutional row and its linked notices were checked.",
     "gem_status": "Current ongoing status and exact closing instant matched the official bid.",
     "chamba_submission": "The exact official submission window was saved.",
     "gte_status": "The matching GTE result and reported clocks were saved. Legal clearance remains separate.",
@@ -227,12 +685,24 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
         conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         parameters = {"id": tender_id, "limit": limit, "stage_limit": JOB_STAGE_LIMIT + 1}
         condition = " WHERE (CAST(:id AS uuid) IS NULL OR tender_id=:id)"
-        result = conn.execute(text("""
+        queue_paused = is_verification_paused(conn)
+        result = conn.execute(text(f"""
             WITH recent_jobs AS (
-                SELECT id,tender_id,action,state,reason,error_code,created_at,started_at,finished_at,not_before,
-                    coalesce(lease_until > transaction_timestamp(),false) AS active_lease
-                FROM verification_jobs
-        """ + condition + """ ORDER BY id DESC LIMIT :limit
+                SELECT j.id,j.tender_id,j.action,j.state,j.reason,j.error_code,j.created_at,j.started_at,j.finished_at,j.not_before,
+                    coalesce(j.lease_until > transaction_timestamp(),false) AS active_lease,
+                    {priority_tier_sql("j.action")} AS priority_tier,
+                    (j.state='queued' AND coalesce(j.error_code,'')<>'PAUSED' AND {starvation_promoted_sql("j.action", "j.created_at")}) AS starvation_promoted,
+                    EXISTS(SELECT FROM tender_documents d WHERE d.tender_id=t.id AND d.provenance='official_retrieval') AS has_saved_original,
+                    (
+                        EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
+                        OR t.procurement_status IN ('closed','cancelled','withdrawn')
+                        OR (t.deadline_verified AND t.deadline<=now())
+                        OR {OUTSIDE_TARGET_SQL}
+                        OR {NON_QUALIFYING_BOQ_SQL}
+                    ) AS final_tender_state
+                FROM verification_jobs j JOIN tenders t ON t.id=j.tender_id
+                WHERE (CAST(:id AS uuid) IS NULL OR j.tender_id=:id)
+                ORDER BY j.id DESC LIMIT :limit
             )
             SELECT j.*,coalesce(s.stages,'[]'::jsonb) AS stages
             FROM recent_jobs j LEFT JOIN LATERAL (
@@ -244,12 +714,78 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
                 ) limited_steps
             ) s ON true ORDER BY j.id DESC
         """), parameters).mappings().all()
-        counts = conn.execute(text("SELECT state,count(*) FROM verification_jobs" + condition + " GROUP BY state"),
-                              parameters)
+        counts = dict(conn.execute(text("SELECT state,count(*) FROM verification_jobs" + condition + " GROUP BY state"),
+                                   parameters).all())
+        queue_stats = conn.execute(text(f"""
+            SELECT
+                count(*) FILTER (WHERE j.state='queued' AND coalesce(j.error_code,'')<>'PAUSED') AS pending,
+                count(*) FILTER (WHERE j.state='queued' AND j.error_code='PAUSED') AS paused,
+                count(*) FILTER (WHERE j.state='queued' AND coalesce(j.error_code,'')<>'PAUSED' AND {starvation_promoted_sql("j.action", "j.created_at")}) AS starvation_promoted,
+                count(*) FILTER (WHERE j.state='running') AS running,
+                count(*) FILTER (WHERE j.state='complete') AS completed,
+                count(*) FILTER (WHERE j.state='partial') AS partial,
+                count(*) FILTER (WHERE j.state='blocked') AS blocked,
+                count(*) FILTER (WHERE j.state='failed') AS failed
+            FROM verification_jobs j JOIN tenders t ON t.id=j.tender_id
+            WHERE (CAST(:id AS uuid) IS NULL OR j.tender_id=:id)
+        """), parameters).mappings().one()
+        eligible = conn.scalar(
+            text(RECONCILIATION_CANDIDATES_SQL + "SELECT count(*) FROM candidates"),
+            reconciliation_parameters(tender_id),
+        )
+        backlog_stats = conn.execute(text(f"""
+            WITH latest_job AS (
+                SELECT DISTINCT ON (tender_id) tender_id, state, error_code, reason
+                FROM verification_jobs
+                WHERE action <> 'reprocess_saved'
+                ORDER BY tender_id, id DESC
+            )
+            SELECT
+                count(*) FILTER (WHERE
+                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
+                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                    AND NOT {OUTSIDE_TARGET_SQL} AND NOT {NON_QUALIFYING_BOQ_SQL}
+                    AND (
+                        EXISTS(SELECT FROM sources s WHERE s.key=t.source_key AND s.status='disabled')
+                        OR lj.error_code = ANY(:external_codes)
+                        OR EXISTS(SELECT FROM scan_hosts h WHERE h.host=split_part(t.url,'/',3) AND h.block_code IS NOT NULL)
+                    )
+                ) AS externally_blocked,
+                count(*) FILTER (WHERE
+                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
+                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                    AND (
+                        lj.error_code = ANY(:buyer_codes)
+                        OR EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='gem_corrigendum_pending')
+                    )
+                ) AS buyer_clarification,
+                count(*) FILTER (WHERE
+                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
+                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
+                    AND NOT {OUTSIDE_TARGET_SQL} AND NOT {NON_QUALIFYING_BOQ_SQL}
+                    AND (
+                        t.auto_verification_conflict
+                        OR EXISTS(SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id AND p.kind='amendment')
+                        OR lj.error_code = ANY(:human_codes)
+                    )
+                ) AS human_review
+            FROM tenders t LEFT JOIN latest_job lj ON lj.tender_id=t.id
+            WHERE (CAST(:id AS uuid) IS NULL OR t.id=:id)
+        """), {
+            "id": tender_id,
+            "external_codes": list(WAITING_EXTERNAL_CODES),
+            "buyer_codes": list(BUYER_CLARIFICATION_CODES),
+            "human_codes": list(HUMAN_ACTION_CODES - {"PAUSED"}),
+        }).mappings().one()
+
         history = []
+        classifications = defaultdict(int)
         for row in result:
             job = dict(row)
             active_lease = job.pop("active_lease")
+            has_saved_original = job.pop("has_saved_original")
+            final_tender_state = job.pop("final_tender_state")
+            priority_tier = int(job.get("priority_tier") or 3)
             stages = job.pop("stages")
             first_queued = True
             job["steps"] = []
@@ -259,8 +795,42 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
                     first_queued = False
             job["steps_truncated"] = len(stages) > JOB_STAGE_LIMIT
             job["lease_expired"] = job["state"] == "running" and not active_lease
+            job["paused"] = job["state"] == "queued" and job["error_code"] == "PAUSED"
+            job["priority_tier"] = priority_tier
+            job["effective_priority_tier"] = 1 if job.get("starvation_promoted") else priority_tier
+            job["starvation_promoted"] = bool(job.get("starvation_promoted"))
+            job["priority_label"] = PRIORITY_LABELS.get(priority_tier, "unresolved")
+            classification = classify_job_error(
+                job["state"], job["error_code"], job["steps"],
+                has_saved_original=has_saved_original, reason=job.get("reason") or "",
+                final_tender_state=final_tender_state,
+            )
+            job["error_classification"] = classification
+            if classification:
+                classifications[classification] += 1
             history.append(job)
-        return {"jobs": history, "counts": dict(counts.all())}
+        summary = {
+            "pending": int(queue_stats["pending"]),
+            "paused": int(queue_stats["paused"]),
+            "starvation_promoted": int(queue_stats["starvation_promoted"]),
+            "anti_starvation_hours": ANTI_STARVATION_PROMOTION_HOURS,
+            "eligible": eligible,
+            "running": int(queue_stats["running"]),
+            "completed": int(queue_stats["completed"]),
+            "partial": int(queue_stats["partial"]),
+            "blocked": int(queue_stats["blocked"]),
+            "failed": int(queue_stats["failed"]),
+            "externally_blocked": int(backlog_stats["externally_blocked"]),
+            "human_review": int(backlog_stats["human_review"]),
+            "buyer_clarification": int(backlog_stats["buyer_clarification"]),
+        }
+        return {
+            "jobs": history,
+            "counts": counts,
+            "paused": queue_paused,
+            "summary": summary,
+            "error_classifications": dict(classifications),
+        }
 
 
 def lock_tender(conn, tender_id):
@@ -386,7 +956,7 @@ def initialize(conn, job, tender):
         FROM source_observations WHERE tender_id=:id AND source_key=ANY(:sources)
         ORDER BY source_key,listing_url,coalesce(reappeared_at,observed_at) DESC,id DESC"""),
         {"id":tender["id"],"sources":list(AUTOMATIC_SOURCES)}).mappings().all()
-    full = job["action"] in {"verify","verify_eligible","retry_incomplete","verify_closest"}
+    full = job["action"] in FULL_CHECK_ACTIONS
     if full and tender["source_key"] in AUTOMATIC_SOURCES:
         add_step(conn,job["id"],"document",tender["url"])
     for row in rows:
@@ -397,6 +967,8 @@ def initialize(conn, job, tender):
             add_step(conn,job["id"],"bilaspur_listing",row["listing_url"])
         if row["source_key"]=="aiims-rishikesh" and row["listing_url"] == RISHIKESH_LISTING:
             add_step(conn,job["id"],"rishikesh_listing",row["listing_url"])
+        if row["source_key"]=="hll" and row["listing_url"] in HLL_LISTINGS:
+            add_step(conn,job["id"],"hll_listing",row["listing_url"])
     ref = tender["verified_reference"] or tender["official_id"]
     if tender["source_key"] == "hp-etenders" and ref == CHAMBA_REFERENCE:
         add_step(conn, job["id"], "chamba_submission", CHAMBA_LISTING)
@@ -514,6 +1086,8 @@ def finish_checks(conn, job, tender):
 
 def claim():
     with database_engine().begin() as conn:
+        if is_verification_paused(conn):
+            return None
         prepare_skims_cancellation(conn)
         conn.execute(text("""
             INSERT INTO verification_jobs(tender_id,action,reason)
@@ -531,22 +1105,32 @@ def claim():
             INSERT INTO verification_jobs(tender_id,action,reason)
             SELECT t.id,'verify','Official listing evidence changed during verification. Waiting for a fresh check.'
             FROM verification_listing_changes c JOIN tenders t ON t.id=c.tender_id
-            WHERE t.review_state<>'excluded' AND t.source_key<>'aiims-jammu'
+            WHERE t.review_state<>'excluded'
                 AND (t.source_key=ANY(:sources) OR EXISTS(SELECT FROM source_observations o
                     WHERE o.tender_id=t.id AND o.source_key=ANY(:sources)))
                 AND NOT EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=t.id AND (
                     j.state IN ('queued','running') OR j.created_at>c.changed_at))
             ORDER BY c.changed_at,t.id LIMIT 25 ON CONFLICT DO NOTHING
         """), {"sources": list(AUTOMATIC_SOURCES)})
-        job = conn.execute(text("""SELECT * FROM verification_jobs WHERE
-            (state='queued' AND not_before<=clock_timestamp()) OR
-            (state='running' AND lease_until<=clock_timestamp())
-            ORDER BY (started_at IS NULL),action NOT IN ('recheck_status','recheck_corrigenda'),not_before,id
-            FOR UPDATE SKIP LOCKED LIMIT 1""")).mappings().first()
+        # Anti-starvation aging: any queued job older than ANTI_STARVATION_PROMOTION_HOURS
+        # is promoted ahead of fresh Tier 1/2 bursts and drained strictly oldest-first.
+        aged_expr = f"j.created_at <= clock_timestamp() - interval '{ANTI_STARVATION_PROMOTION_HOURS} hours'"
+        job = conn.execute(text(f"""SELECT j.* FROM verification_jobs j JOIN tenders t ON t.id=j.tender_id WHERE
+            ((j.state='queued' AND j.not_before<=clock_timestamp() AND coalesce(j.error_code,'')<>'PAUSED') OR
+             (j.state='running' AND j.lease_until<=clock_timestamp()))
+            ORDER BY
+                (j.started_at IS NULL),
+                CASE WHEN {aged_expr} THEN 0 ELSE 1 END,
+                CASE WHEN {aged_expr} THEN j.created_at ELSE NULL END ASC NULLS LAST,
+                {priority_tier_sql("j.action")},
+                t.deadline ASC NULLS LAST,
+                j.not_before,
+                j.id
+            FOR UPDATE OF j SKIP LOCKED LIMIT 1""")).mappings().first()
         if not job:
             return None
         tender = lock_tender(conn,job["tender_id"])
-        if tender["review_state"]=="excluded" or tender["source_key"]=="aiims-jammu":
+        if tender["review_state"]=="excluded":
             finish_job(conn,job,"blocked","Institution or tender excluded from automatic processing.","EXCLUDED")
             return {}
         if not job["initialized"]:
@@ -558,13 +1142,18 @@ def claim():
             return {}
         # Cache pages briefly to avoid repeatedly requesting the same cross-publication list for several candidates.
         ref = tender["verified_reference"] or tender["official_id"]
-        cache_key = step["url"] + ("#public-amendments-v2:"+ref if step["kind"]=="gem_status" else "")
+        cache_key = (
+            step["url"] + "#public-amendments-v2:" + ref if step["kind"] == "gem_status"
+            else HLL_LISTING + "#hll-v1:" + ref if step["kind"] == "hll_listing"
+            else step["url"]
+        )
         cache = None
         if step["kind"] == "gem_status" or step["kind"] in INSTITUTION_LISTINGS:
             cache = conn.execute(text("""SELECT * FROM verification_source_cache WHERE cache_key=:key
                 AND checked_at>=clock_timestamp()-interval '10 minutes'"""),{"key":cache_key}).mappings().first()
         elif step["kind"] not in {"chamba_submission", *INDEPENDENT_STATUS} and job["action"] in {
-            "retry_incomplete", "verify_closest", "resume_incomplete", "retry_failures", "reprocess_saved"
+            "retry_incomplete", "verify_closest", "resume_incomplete", "retry_failures", "reprocess_saved",
+            "verify_target_candidates", "verify_likely_active", "verify_deadline_unknown", "verify_recently_discovered",
         }:
             cached_document = conn.execute(text("""SELECT d.digest,f.kind,d.imported_at FROM tender_documents d JOIN document_files f USING(digest)
                 WHERE d.tender_id=:id AND d.source_url=:url AND d.provenance='official_retrieval'
@@ -624,7 +1213,7 @@ def process_listing(conn, claim_data, tender, notices, digest, at):
     notice=matches[0]
     if kind in INSTITUTION_LISTINGS:
         related_steps(conn,job,notice,url)
-        if job["action"] in {"verify","verify_eligible","retry_incomplete","verify_closest"}:
+        if job["action"] in FULL_CHECK_ACTIONS:
             add_step(conn,job["id"],"document",notice.get("url"))
         extension=notice.get("listed_extension_date")
         fresh_day=extension or notice.get("listed_end_date")
@@ -636,7 +1225,7 @@ def process_listing(conn, claim_data, tender, notices, digest, at):
         evidence(conn,job,"corrigenda_listing",f"{total} linked notices","Institution tender row",
                  f"The matching public row lists {total} related notice(s).",url,digest,at)
         return "complete",None,"Matching institutional row and its linked notices were checked."
-    if tender["source_key"] == "hll" and job["action"] in {"verify", "verify_eligible", "retry_incomplete", "verify_closest"}:
+    if tender["source_key"] == "hll" and job["action"] in FULL_CHECK_ACTIONS:
         add_step(conn, job["id"], "document", notice.get("url"))
     # Compare the clock shown in the public UI with the IST original. The form renders
     # this sort field's UTC digits directly rather than applying a timezone conversion.
@@ -698,6 +1287,11 @@ def process_listing(conn, claim_data, tender, notices, digest, at):
                      "The published submission extension matches the ongoing listing. Material terms still require review.",
                      amendment.get("details_url") or amendment_url, amendment_hash, at)
             clear_unconfirmed_open(conn, tender)
+            if not tender["manual_legal"] and tender["auto_verification_conflict"]:
+                conn.execute(text("""UPDATE tenders SET auto_verification_conflict=EXISTS (
+                    SELECT FROM verification_evidence e WHERE e.tender_id=:id AND e.field='conflict'
+                        AND (e.value<>:resolved OR e.source_url<>:url)) WHERE id=:id"""),
+                    {"id": tender["id"], "resolved": GEM_DEADLINE_CONFLICT, "url": url})
             return "partial", "MATERIAL_AMENDMENT_REVIEW", "Submission deadline corroborated. The dated technical or commercial amendment remains under review."
     if not tender["deadline"] or displayed != tender["deadline"]:
         clear_unconfirmed_open(conn, tender)
@@ -859,7 +1453,7 @@ def process_verification_task(task):
             state = "blocked" if failure.error_code in blocked or failure.error_code in {"RATE_LIMITED", "LOW_DISK_SPACE"} else (
                 "partial" if failure.error_code == "AMENDMENT_REVIEW" else "failed")
             result=(state,failure.error_code,str(failure))
-        elif tender["review_state"]=="excluded" or tender["source_key"]=="aiims-jammu":
+        elif tender["review_state"]=="excluded":
             result=("excluded","EXCLUDED","Tender or institution excluded from automatic processing.")
         else:
             try:

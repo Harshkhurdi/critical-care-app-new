@@ -3,11 +3,12 @@
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from http.client import HTTPException
+from http.client import HTTPException, RemoteDisconnected
+import logging
 from math import ceil
 import re
 import ssl
-from time import monotonic
+from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
@@ -18,12 +19,32 @@ from critical_app.processing_metrics import measure
 
 from .types import FetchError
 
+log = logging.getLogger(__name__)
+
 USER_AGENT = "CriticalCareTenderIntelligence/0.1"
 SOCKET_TIMEOUT = 8
 RESPONSE_TIMEOUT = 15
 ROBOTS_LIMIT = 512_000
 HTML_LIMIT = 2_000_000
+DISCONNECT_BACKOFF = (0.3, 0.6, 1.0, 1.5)
 TLS_CONTEXT = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+TRANSIENT_DISCONNECTS = (RemoteDisconnected, ConnectionResetError)
+
+
+def is_remote_disconnect(error) -> bool:
+    return isinstance(error, TRANSIENT_DISCONNECTS) or isinstance(getattr(error, "reason", None), TRANSIENT_DISCONNECTS)
+
+
+def error_type_name(error) -> str:
+    reason = getattr(error, "reason", None)
+    return type(reason if isinstance(reason, BaseException) else error).__name__
+
+
+def safe_target(url: str) -> str:
+    parsed = urlsplit(url)
+    return f"{parsed.netloc}{parsed.path or '/'}"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -139,44 +160,56 @@ def request_public_page(url, *, content_type, limit, opener, referer, data=None)
     request = Request(url, headers=headers, data=data)
     if opener is None:
         opener = build_opener(ProxyHandler({}), HTTPSHandler(context=TLS_CONTEXT), NoRedirect())
-    deadline = monotonic() + RESPONSE_TIMEOUT
-    try:
-        with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
-            if response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                raise access_error(response, limit, deadline, response.status)
-            if response.status != 200 or response.headers.get_content_type() not in allowed:
-                if response.headers.get_content_type() == "text/html":
-                    body = read_body(response, min(limit, HTML_LIMIT), deadline)
-                    if has_captcha(body.decode("utf-8", errors="replace")):
-                        raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.")
-                raise FetchError("UNEXPECTED_RESPONSE", "The source returned an unexpected response type.")
-            return read_body(response, limit, deadline)
-    except HTTPError as response:
-        with response:
-            status = response.code
-            delay = retry_after(response.headers.get("Retry-After"))
-            if status == 429 or (status == 503 and delay is not None):
+    delays = DISCONNECT_BACKOFF if data is None else ()
+    for attempt in range(len(delays) + 1):
+        deadline = monotonic() + RESPONSE_TIMEOUT
+        try:
+            with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
+                if response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                    raise access_error(response, limit, deadline, response.status)
+                if response.status != 200 or response.headers.get_content_type() not in allowed:
+                    if response.headers.get_content_type() == "text/html":
+                        body = read_body(response, min(limit, HTML_LIMIT), deadline)
+                        if has_captcha(body.decode("utf-8", errors="replace")):
+                            raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.")
+                    raise FetchError("UNEXPECTED_RESPONSE", "The source returned an unexpected response type.")
+                return read_body(response, limit, deadline)
+        except HTTPError as response:
+            with response:
+                status = response.code
+                delay = retry_after(response.headers.get("Retry-After"))
+                if status == 429 or (status == 503 and delay is not None):
+                    raise FetchError(
+                        "RATE_LIMITED", "The source requested a pause.",
+                        http_status=status, retry_after_seconds=delay,
+                    ) from None
+                if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                    # A forbidden response alone is not evidence of a CAPTCHA.
+                    raise access_error(response, limit, deadline, status) from None
+                if 300 <= status < 400:
+                    location = (response.headers.get("Location") or "").strip()
+                    detail = (
+                        "The source redirected to a portal maintenance announcement (Announcement.html)."
+                        if location.lower().endswith("/announcement.html")
+                        else "The source moved the verified endpoint."
+                    )
+                    raise FetchError("REDIRECT_DISALLOWED", detail, http_status=status) from None
                 raise FetchError(
-                    "RATE_LIMITED", "The source requested a pause.",
+                    "HTTP_ERROR", "The source returned an HTTP error.",
                     http_status=status, retry_after_seconds=delay,
                 ) from None
-            if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                # A forbidden response alone is not evidence of a CAPTCHA.
-                raise access_error(response, limit, deadline, status) from None
-            if 300 <= status < 400:
-                raise FetchError("REDIRECT_DISALLOWED", "The source moved the verified endpoint.", http_status=status) from None
-            raise FetchError(
-                "HTTP_ERROR", "The source returned an HTTP error.",
-                http_status=status, retry_after_seconds=delay,
-            ) from None
-    except (URLError, OSError, HTTPException) as error:
-        if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
-            getattr(error, "reason", None), ssl.SSLCertVerificationError
-        ):
-            raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the source TLS certificate.") from None
-        if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
-            raise FetchError("TIMEOUT", "The source response exceeded the time limit.") from None
-        raise FetchError("NETWORK_ERROR", "The source connection failed.") from None
+        except (URLError, OSError, HTTPException) as error:
+            if is_remote_disconnect(error) and attempt < len(delays):
+                sleep(delays[attempt])
+                continue
+            if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
+                getattr(error, "reason", None), ssl.SSLCertVerificationError
+            ):
+                raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the source TLS certificate.") from None
+            if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+                raise FetchError("TIMEOUT", "The source response exceeded the time limit.") from None
+            log.warning("Public source connection failed for %s (%s).", safe_target(url), error_type_name(error))
+            raise FetchError("NETWORK_ERROR", "The source connection failed.") from None
 
 
 def check_robots(url, robots_url):

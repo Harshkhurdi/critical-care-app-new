@@ -40,10 +40,44 @@ def adapters():
 
 
 MODES = ('quick','deep','comprehensive','verify')
+PUBLIC_HOMEPAGE_PAGE_KEY = 'latest-home'
+HOST_WIDE_BLOCKS = frozenset({'AUTH_REQUIRED', 'ROBOTS_DISALLOWED', 'ACCESS_DENIED'})
 REGIONAL_GEM_STATES = {
     'punjab': 'PUNJAB', 'chandigarh': 'CHANDIGARH', 'himachal-pradesh': 'HIMACHAL PRADESH',
     'jammu-and-kashmir': 'JAMMU & KASHMIR', 'haryana': 'HARYANA', 'uttarakhand': 'UTTARAKHAND',
 }
+
+
+def page_blocked_sql(host_alias: str, source_expr: str, page_key_expr: str) -> str:
+    """SQL boolean expression that is true when scan_hosts.block_code blocks this endpoint.
+
+    Genuine host-wide blocks (ACCESS_DENIED, ROBOTS_DISALLOWED, AUTH_REQUIRED) block every page on
+    the host. CAPTCHA_REQUIRED is endpoint-scoped: affected search/organisation endpoints stay held
+    for human assistance, while public homepage discovery ('latest-home') on the same host remains
+    accessible unless 'latest-home' itself triggered CAPTCHA_REQUIRED on that host/source.
+    """
+    return f"""(
+        {host_alias}.block_code IS NOT NULL
+        AND (
+            {host_alias}.block_code <> 'CAPTCHA_REQUIRED'
+            OR {page_key_expr} <> '{PUBLIC_HOMEPAGE_PAGE_KEY}'
+            OR EXISTS (
+                SELECT 1 FROM scan_assistance sa
+                JOIN scan_pages sp USING (scan_id, source_key, page_key)
+                WHERE sp.host = {host_alias}.host
+                  AND sp.source_key = {source_expr}
+                  AND sa.page_key = '{PUBLIC_HOMEPAGE_PAGE_KEY}'
+            )
+            OR EXISTS (
+                SELECT 1 FROM scan_pages sp
+                WHERE sp.host = {host_alias}.host
+                  AND sp.source_key = {source_expr}
+                  AND sp.page_key = '{PUBLIC_HOMEPAGE_PAGE_KEY}'
+                  AND sp.error_code = 'CAPTCHA_REQUIRED'
+                  AND sp.attempts > 0
+            )
+        )
+    )"""
 
 
 def mode_plans(conn, mode):
@@ -137,10 +171,15 @@ def start_scan(conn, mode='quick', *, page_plan=None, reconciles=None):
         for page in pages:
             host = urlsplit(page.url).hostname
             conn.execute('INSERT INTO scan_hosts(host) VALUES (%s) ON CONFLICT DO NOTHING', (host,))
-            conn.execute('''INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,error_code,detail)
-                SELECT %s,%s,%s,%s,%s,h.host, CASE WHEN block_code IS NULL THEN 'pending' ELSE 'failed' END,
-                    block_code, CASE WHEN block_code IS NOT NULL THEN 'This portal requires manual attention before automated retrieval.' END
-                FROM scan_hosts h WHERE h.host=%s''', (scan_id, key, page.key, page.number, page.url, host))
+            conn.execute(f'''INSERT INTO scan_pages(scan_id,source_key,page_key,page_number,url,host,status,error_code,detail)
+                SELECT %s,target.source_key,target.page_key,%s,%s,h.host,
+                    CASE WHEN blocked.is_blocked THEN 'failed' ELSE 'pending' END,
+                    CASE WHEN blocked.is_blocked THEN h.block_code END,
+                    CASE WHEN blocked.is_blocked THEN 'This portal requires manual attention before automated retrieval.' END
+                FROM scan_hosts h
+                CROSS JOIN (VALUES (%s::text, %s::text)) AS target(source_key, page_key)
+                CROSS JOIN LATERAL (SELECT {page_blocked_sql('h', 'target.source_key', 'target.page_key')} AS is_blocked) blocked
+                WHERE h.host=%s''', (scan_id, page.number, page.url, key, page.key, host))
     event(conn, scan_id, 'scan_created', f'Queued the known pages of supported {mode} listings.')
     settle(conn, scan_id, 'queued')
     return scan_id
@@ -172,16 +211,19 @@ def settle(conn, scan_id, previous):
                   else 'The run stopped with unfinished pages. See source diagnostics.')
 
 
-PAGE_ROWS = '''SELECT p.source_key,p.page_key AS key,p.page_number AS number,p.url,p.status,p.attempts,
+PAGE_ROWS = f'''SELECT p.source_key,p.page_key AS key,p.page_number AS number,p.url,p.status,p.attempts,
     p.candidates,p.observation_count,p.byte_length,p.completed_at,p.error_code,p.detail,p.http_status,p.retry_at,
     p.last_attempt,p.parser_version,p.content_fingerprint,p.tender_ids,p.drift,p.listing_members,
     p.reported_results,p.scope_limit,
-    (p.status='failed' AND p.retryable AND h.block_code IS NULL AND
+    (p.status='failed' AND p.retryable AND NOT blocked.is_blocked AND
        (p.retry_at IS NULL OR p.retry_at <= now()) AND (h.next_allowed IS NULL OR h.next_allowed <= now())) AS can_retry,
-    (p.status IN ('paused','deferred') AND h.block_code IS NULL
+    (p.status IN ('paused','deferred') AND NOT blocked.is_blocked
        AND NOT EXISTS (SELECT 1 FROM scan_pages held WHERE held.host=p.host
            AND held.status='failed' AND held.retry_at>now())) AS can_continue,
-    h.block_code FROM scan_pages p JOIN scan_hosts h ON p.host=h.host
+    CASE WHEN blocked.is_blocked THEN h.block_code END AS block_code
+    FROM scan_pages p
+    JOIN scan_hosts h ON p.host=h.host
+    CROSS JOIN LATERAL (SELECT {page_blocked_sql('h', 'p.source_key', 'p.page_key')} AS is_blocked) blocked
     WHERE p.scan_id=%s ORDER BY p.source_key,p.page_number'''
 
 
@@ -247,8 +289,22 @@ def read_scan(conn, scan_id=None):
         latest = cur.execute('SELECT id FROM scans ORDER BY started_at DESC LIMIT 1').fetchone()['id']
         other_active = cur.execute("""SELECT EXISTS(SELECT FROM scans WHERE id<>%s
             AND status IN ('queued','running','paused')) AS present""", (scan_id,)).fetchone()['present']
-        unavailable_hosts = {row['host'] for row in cur.execute('''SELECT host FROM scan_hosts WHERE block_code IS NOT NULL
-            OR next_allowed>clock_timestamp() OR lease_until>clock_timestamp()''')}
+        unavailable_hosts = {row['host'] for row in cur.execute('''SELECT host FROM scan_hosts
+            WHERE (block_code IS NOT NULL AND block_code <> 'CAPTCHA_REQUIRED')
+               OR next_allowed>clock_timestamp() OR lease_until>clock_timestamp()''')}
+        captcha_hosts = {row['host'] for row in cur.execute('''SELECT host FROM scan_hosts
+            WHERE block_code='CAPTCHA_REQUIRED' ''')}
+        captcha_home_sources = {(row['host'], row['source_key']) for row in cur.execute(f'''
+            SELECT DISTINCT sp.host, sp.source_key
+            FROM scan_pages sp
+            WHERE sp.page_key='{PUBLIC_HOMEPAGE_PAGE_KEY}'
+              AND (
+                  (sp.error_code='CAPTCHA_REQUIRED' AND sp.attempts > 0)
+                  OR EXISTS (
+                      SELECT 1 FROM scan_assistance sa
+                      WHERE sa.scan_id=sp.scan_id AND sa.source_key=sp.source_key AND sa.page_key=sp.page_key
+                  )
+              )''')}
         registry = adapters()
         for source in sources:
             adapter = registry.get(source['key'])
@@ -256,8 +312,17 @@ def read_scan(conn, scan_id=None):
                 source['can_retry'] = source['can_resume'] = False
             quick = adapter.plan() if adapter else []
             source['rescan_pages'] = len(quick)
-            source['can_rescan'] = (bool(quick) and latest == scan_id and scan['status'] in ('completed','cancelled')
-                                    and all(urlsplit(page.url).hostname not in unavailable_hosts for page in quick))
+            source['can_rescan'] = (
+                bool(quick) and latest == scan_id and scan['status'] in ('completed','cancelled')
+                and all(
+                    (host := urlsplit(page.url).hostname) not in unavailable_hosts
+                    and (
+                        host not in captcha_hosts
+                        or (page.key == PUBLIC_HOMEPAGE_PAGE_KEY and (host, source['key']) not in captcha_home_sources)
+                    )
+                    for page in quick
+                )
+            )
             source.update(page_location_evidence(source['key'], source['pages']))
             reconcile = reconciliation_plan(source)
             source['reconciliation_pages'] = [{'key':p.key,'number':p.number,'url':p.url} for p in reconcile]

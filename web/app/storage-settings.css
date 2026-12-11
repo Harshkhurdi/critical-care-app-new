@@ -1,17 +1,303 @@
-.storage-readouts {
+/* ==========================================================================
+   Storage, Backups & Local Scan Schedule (Apple System Settings Style)
+   ========================================================================== */
+
+.storage-panel-body {
+  padding: 20px 22px 24px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-  gap: 1rem;
-  margin: .5rem 0 1rem;
+  gap: 20px;
 }
 
-.storage-readouts dt { font-size: .85rem; }
-.storage-readouts dd { margin: .25rem 0 0; font-weight: 650; }
-.storage-form, .storage-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; align-items: end; }
-.storage-form label { display: flex; flex-direction: column; gap: .35rem; font-size: .85rem; }
-.storage-form input, .storage-form select { min-height: 2.2rem; }
-.storage-form input { width: 8rem; }
-.storage-digest { overflow-wrap: anywhere; }
-.storage-reset { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid currentColor; }
-.storage-reset summary { cursor: pointer; font-weight: 600; }
-.storage-reset li { margin-block: .35rem; }
+.storage-section {
+  display: grid;
+  gap: 12px;
+}
+
+.storage-section + .storage-section {
+  padding-block-start: 18px;
+  border-block-start: 1px solid var(--subtle-border);
+}
+
+.storage-section-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted);
+}
+
+.storage-readouts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.storage-readouts-budgets {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.storage-readouts > div {
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.storage-readouts dt {
+  font-size: 11.5px;
+  font-weight: 540;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.storage-readouts dd {
+  margin: 5px 0 0;
+  font-size: 15.5px;
+  font-weight: 660;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+}
+
+.storage-disclosures {
+  display: grid;
+  gap: 10px;
+}
+
+.storage-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 16px;
+  align-items: end;
+  padding: 18px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.storage-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--soft-text);
+}
+
+.storage-form input,
+.storage-form select {
+  min-block-size: 36px;
+  block-size: 36px;
+  inline-size: 100%;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: var(--shadow-control);
+}
+
+.storage-form input:focus-visible,
+.storage-form select:focus-visible {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.storage-form-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--subtle-border);
+}
+
+/* Scheduled Scans single-row horizontal form */
+.schedule-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 14px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.schedule-form label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 150px;
+  gap: 6px;
+  min-inline-size: 0;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--soft-text);
+}
+
+.schedule-form input,
+.schedule-form select {
+  min-block-size: 36px;
+  block-size: 36px;
+  inline-size: 100%;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: var(--shadow-control);
+}
+
+.schedule-form input:focus-visible,
+.schedule-form select:focus-visible {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.schedule-form .button {
+  flex: none;
+  min-block-size: 36px;
+}
+
+.schedule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.storage-confirm {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--soft-text);
+}
+
+.storage-panel-body details {
+  border: 1px solid var(--subtle-border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 10px 16px;
+}
+
+.storage-panel-body details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text);
+  padding-block: 3px;
+}
+
+.storage-panel-body details[open] > summary {
+  margin-block-end: 10px;
+}
+
+.storage-panel-body details .checks {
+  padding-inline: 0;
+}
+
+.storage-panel-body details > p {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-block: 6px;
+}
+
+.storage-backup-list {
+  padding-inline: 0;
+  border-block-start: 1px solid var(--subtle-border);
+}
+
+.storage-digest {
+  display: inline-block;
+  margin-block-start: 4px;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+}
+
+.storage-reset {
+  border-color: var(--danger-border) !important;
+  background: var(--danger-bg) !important;
+}
+
+.storage-reset > summary {
+  color: var(--danger) !important;
+}
+
+.storage-reset p,
+.storage-reset ol {
+  color: var(--soft-text);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.storage-reset ol {
+  margin: 8px 0 4px;
+  padding-inline-start: 20px;
+}
+
+.storage-reset li { margin-block: 5px; }
+
+.storage-status {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+  font-size: 13px;
+  color: var(--soft-text);
+}
+
+.storage-alert {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  font-size: 13px;
+  color: var(--danger);
+}
+
+@media (max-width: 900px) {
+  .storage-readouts,
+  .storage-readouts-budgets,
+  .storage-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 580px) {
+  .storage-readouts,
+  .storage-readouts-budgets,
+  .storage-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .storage-form-footer {
+    justify-content: stretch;
+  }
+  .storage-form-footer .button,
+  .schedule-form .button {
+    inline-size: 100%;
+  }
+}
+
+@media (max-width: 530px) {
+  .storage-panel-body { padding: 14px 16px 18px; }
+}

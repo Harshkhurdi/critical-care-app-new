@@ -1,5 +1,6 @@
 """Implemented official source listing adapters."""
 
+from .aiims_jammu import ADAPTER as AIIMS_JAMMU_ADAPTER
 from .bilaspur import BilaspurAdapter
 from .chamba import ADAPTER as CHAMBA_ADAPTER
 from .gem import GeMAdapter
@@ -10,6 +11,7 @@ from .jkmscl import JKMSCLAdapter
 from .kcgmc import KCGMCAdapter
 from .nic_portal import nic_adapters
 from .punjab_institutions import ICMR_ADAPTER, NHM_ADAPTER, PATIALA_ADAPTER
+from .regional_institutions import REGIONAL_ADAPTERS
 from .rishikesh import RishikeshAdapter
 from .shkm import ADAPTER as SHKM_ADAPTER
 from .skims import ADAPTER as SKIMS_ADAPTER
@@ -17,6 +19,7 @@ from .types import FetchedPage, FetchError, PageSpec, PersistedPage, SourceAdapt
 
 ADAPTERS: dict[str, SourceAdapter] = {
     "aiims-bilaspur": BilaspurAdapter(),
+    AIIMS_JAMMU_ADAPTER.source: AIIMS_JAMMU_ADAPTER,
     "aiims-rishikesh": RishikeshAdapter(),
     CHAMBA_ADAPTER.source: CHAMBA_ADAPTER,
     "gem": GeMAdapter(),
@@ -31,6 +34,7 @@ ADAPTERS: dict[str, SourceAdapter] = {
     SHKM_ADAPTER.source: SHKM_ADAPTER,
     SKIMS_ADAPTER.source: SKIMS_ADAPTER,
     UHSR_ADAPTER.source: UHSR_ADAPTER,
+    **REGIONAL_ADAPTERS,
     **nic_adapters(),
 }
 

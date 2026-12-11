@@ -88,7 +88,7 @@ def test_comprehensive_start_persists_official_regional_plan(test_schema, client
     scan = result.json()['scan']
     assert scan['mode'] == 'comprehensive'
     assert scan['pages_total'] > 20
-    assert all(page['key'].startswith('deep:regional-') for page in scan['sources'][0]['pages'])
+    assert all(page['key'].startswith('deep:') for page in scan['sources'][0]['pages'])
 
 
 def test_saved_delivery_columns_supersede_false_automatic_geography(test_schema, client, monkeypatch, tmp_path):

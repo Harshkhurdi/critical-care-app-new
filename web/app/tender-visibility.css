@@ -1,43 +1,968 @@
-.metric[href]:hover { border-color: var(--teal); }
-.metric[href]:hover h2, .watch-grid a:hover { color: var(--teal); text-decoration: underline; text-underline-offset: 3px; }
-.tender-status-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 17px; border-bottom: 1px solid var(--subtle-border); }
-.tender-status-tabs a { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); font-size: 12px; }
-.tender-status-tabs a:hover, .tender-status-tabs a[aria-selected="true"] { border-color: var(--teal-border); background: var(--teal-soft); color: var(--teal); }
-.tender-status-tabs a[aria-selected="true"] { font-weight: 700; }
-.tender-status-tabs strong { min-width: 21px; padding: 1px 4px; border-radius: 4px; text-align: center; background: var(--surface); font-variant-numeric: tabular-nums; }
-.tender-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 17px; border-bottom: 1px solid var(--subtle-border); font-size: 12px; }
-.tender-empty-action { display: block; margin-top: 7px; }
-.tender-lifecycle { display: flex; flex-wrap: wrap; gap: 5px; }
-.tender-dialog > .tender-lifecycle { margin: 8px 0; }
-.tender-official-link { display: flex; margin-top: 4px; }
-.tender-verification-cell { min-width: 230px; max-width: 320px; white-space: normal; }
-.tender-reasons { margin: 4px 0 0; padding-left: 17px; list-style: disc; color: var(--muted); font-size: 12px; line-height: 1.45; }
-.tender-reasons li + li { margin-top: 4px; }
-.tender-reasons-section { margin: 14px 0; }
-.tender-reasons-section h3 { font-size: 13px; }
-.tender-reasons-disclosure { margin-top: 6px; }
-.tender-reasons-disclosure summary { cursor: pointer; color: var(--muted); font-size: 11px; line-height: 1.45; }
-.tender-reasons-disclosure summary span { color: var(--teal); white-space: nowrap; }
-.equipment-visibility li { min-height: 54px; }
-.equipment-visibility .dimension-label { flex: 1; max-width: unset; }
-.equipment-visibility-counts { display: flex; flex: none; gap: 10px; }
-.equipment-visibility-counts a, .equipment-visibility-counts span { display: grid; justify-items: center; gap: 2px; min-width: 53px; font-variant-numeric: tabular-nums; }
+/* ==========================================================================
+   Tender Register Visibility, Single-Row Tabs & Verification Jobs
+   ========================================================================== */
+
+.metric[href]:hover {
+  border-color: var(--teal-border);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.metric[href]:hover h2,
+.watch-grid a:hover strong {
+  color: var(--teal);
+}
+
+/* Single-Row Scrollable Tab Bar (Modern Web Guidance + Apple Clarity) */
+.tender-status-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 22px 0;
+  border-block-end: 1px solid var(--subtle-border);
+  background: var(--panel);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: inline proximity;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.tender-status-tabs a {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-block-size: 42px;
+  padding: 7px 13px 11px;
+  border: 0;
+  border-radius: 9px 9px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 540;
+  letter-spacing: -0.008em;
+  white-space: nowrap;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.tender-status-tabs a:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tender-status-tabs a:focus-visible {
+  outline-offset: -2px;
+}
+
+.tender-status-tabs a[aria-selected="true"] {
+  color: var(--teal);
+  font-weight: 630;
+}
+
+/* Shape + color indicator for active tab (WCAG 1.4.1 & forced-colors safe) */
+.tender-status-tabs a[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  border-block-end: 2.5px solid var(--teal);
+  border-radius: 3px 3px 0 0;
+}
+
+.tender-status-tabs strong {
+  min-inline-size: 22px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  text-align: center;
+  background: var(--surface);
+  color: var(--soft-text);
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--subtle-border);
+}
+
+.tender-status-tabs a[aria-selected="true"] strong {
+  background: var(--teal-soft);
+  border-color: var(--teal-border);
+  color: var(--teal);
+}
+
+.tender-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 22px;
+  border-block-end: 1px solid var(--subtle-border);
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-size: 13px;
+}
+
+.tender-empty-action { display: block; margin-block-start: 10px; }
+
+.tender-lifecycle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tender-dialog > .tender-lifecycle { margin-block: 10px; }
+
+.tender-official-link {
+  display: inline-flex;
+  margin-block-start: 5px;
+}
+
+.tender-verification-cell {
+  min-inline-size: 240px;
+  max-inline-size: 340px;
+  white-space: normal;
+}
+
+.tender-reasons {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  list-style: disc;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.tender-reasons li + li { margin-block-start: 4px; }
+
+.tender-reasons-section {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.tender-reasons-section h3 {
+  font-size: 13.5px;
+  font-weight: 640;
+  color: var(--text);
+}
+
+.tender-reasons-disclosure { margin-block-start: 6px; }
+
+.tender-reasons-disclosure summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tender-reasons-disclosure summary span {
+  color: var(--teal);
+  font-weight: 580;
+  white-space: nowrap;
+}
+
+/* Equipment Breakdown Dual-Metric Alignment */
+.equipment-visibility li { min-block-size: 56px; }
+.equipment-visibility .dimension-label { flex: 1; max-inline-size: unset; }
+
+.equipment-visibility-counts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.equipment-visibility-counts a,
+.equipment-visibility-counts span {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  min-inline-size: 72px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.14s ease;
+}
+
 .equipment-visibility-counts a { color: var(--teal); }
-.equipment-visibility-counts a:hover, a.dimension-count:hover { text-decoration: underline; }
-.equipment-visibility-counts small { color: var(--muted); font-size: 10px; }
-.verification-jobs { padding: 12px 17px; }
-.tender-evidence .verification-jobs { padding-inline: 0; }
-.verification-job-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.verification-job-message { margin-top: 9px; color: var(--muted); font-size: 12px; }
-.verification-job-message .button { margin-top: 6px; }
-.verification-job-counts { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 0; }
-.verification-job-counts > div { flex: 1 0 74px; padding: 8px; border-radius: 6px; background: var(--surface); text-align: center; }
-.verification-job-counts dt { font-size: 11px; color: var(--muted); }
-.verification-job-counts dd { margin: 4px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
-.verification-jobs details { margin-top: 8px; }
-.verification-jobs summary { cursor: pointer; padding: 7px 0; font-size: 12px; font-weight: 650; }
-.verification-job-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--subtle-border); font-size: 12px; overflow-wrap: anywhere; }
-.verification-job-list p, .verification-job-list time { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
-.manual-tender-import { padding: 11px 17px; border-bottom: 1px solid var(--subtle-border); }
-.manual-tender-import summary { cursor: pointer; font-size: 12px; font-weight: 650; }
-.manual-tender-import .evidence-form { margin-top: 9px; }
+.equipment-visibility-counts a strong,
+.equipment-visibility-counts span strong {
+  font-size: 14px;
+  font-weight: 680;
+  line-height: 1.2;
+}
+
+.equipment-visibility-counts a:hover {
+  background: var(--teal-soft);
+}
+
+a.dimension-count:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.equipment-visibility-counts small {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 520;
+}
+
+/* Verification Jobs Section */
+.verification-jobs {
+  padding: 18px 22px 22px;
+  display: grid;
+  gap: 16px;
+}
+
+.tender-evidence .verification-jobs {
+  padding: 8px 0 4px;
+  gap: 12px;
+}
+
+.verification-job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding-block-end: 14px;
+  border-block-end: 1px solid var(--subtle-border);
+}
+
+.tender-evidence .verification-job-actions {
+  padding-block-end: 0;
+  border-block-end: 0;
+}
+
+.verification-job-actions .text-link {
+  margin-inline-start: auto;
+}
+
+.verification-job-message {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.48;
+}
+
+.verification-job-message .button { margin-block-start: 8px; }
+
+.verification-job-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.verification-state-strip {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.verification-recovery-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.verification-job-counts > div {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+  text-align: center;
+}
+
+.verification-recovery-grid > div {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.verification-job-counts dt {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.verification-job-counts dd {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 680;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.verification-jobs details {
+  border: 1px solid var(--subtle-border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 0 16px;
+}
+
+.verification-jobs summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text);
+}
+
+.verification-jobs details > p {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding-block-end: 10px;
+}
+
+.verification-jobs details > .verification-job-counts {
+  padding-block-end: 14px;
+}
+
+.verification-jobs details > .verification-job-counts > div {
+  background: var(--panel);
+}
+
+.verification-job-list {
+  padding-block-end: 6px;
+}
+
+.verification-job-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-block-start: 1px solid var(--subtle-border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.verification-job-main {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.verification-job-main > strong {
+  font-size: 13.5px;
+  font-weight: 630;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.verification-job-tender {
+  color: var(--soft-text) !important;
+  font-weight: 520;
+}
+
+.verification-job-list p,
+.verification-job-list time {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.verification-job-list time {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.verification-job-list > li > .badge {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.verification-job-list details {
+  margin-block-start: 8px;
+  background: var(--panel);
+  padding: 0 14px;
+}
+
+.verification-job-list details dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-block-end: 12px;
+}
+
+.verification-job-list details dl > div {
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--subtle-border);
+}
+
+.verification-job-list details dl > div:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.verification-job-list details dt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.verification-job-list details dd {
+  margin: 4px 0 0;
+}
+
+/* Manual Standalone Tender Import */
+.manual-tender-import {
+  padding: 14px 22px;
+  border-block-end: 1px solid var(--subtle-border);
+  background: var(--surface);
+}
+
+.manual-tender-import summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--teal);
+}
+
+.manual-tender-import .evidence-form {
+  margin-block-start: 10px;
+  padding-block-end: 4px;
+}
+
+/* ==========================================================================
+   Sub-view Polish: Scan Monitor, Attachments, Coverage & Insights
+   ========================================================================== */
+
+/* 1. Scan Monitor & Source Recovery */
+.scan-mode-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.scan-mode-grid-4 > li {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 18px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.scan-mode-grid-4 > li:hover {
+  border-color: var(--border);
+}
+
+.scan-mode-grid-4 > li > .button {
+  inline-size: 100%;
+  justify-content: center;
+  min-block-size: 38px;
+  padding-block: 6px;
+  white-space: normal;
+  text-align: center;
+}
+
+.scan-mode-grid-4 p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.scan-mode-region {
+  display: grid;
+  gap: 6px;
+  inline-size: 100%;
+  margin-block-start: auto;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--subtle-border);
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--soft-text);
+}
+
+.scan-mode-region select {
+  inline-size: 100%;
+}
+
+.scan-summary-group {
+  display: grid;
+  gap: 8px;
+}
+
+.scan-summary-group-label {
+  font-size: 11px;
+  font-weight: 640;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted);
+}
+
+.scan-summary-primary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.scan-summary-secondary {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.scan-summary-primary > div {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.scan-summary-primary dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 540;
+  line-height: 1.3;
+}
+
+.scan-summary-primary dd {
+  margin: 6px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-summary-secondary > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  border: 1px solid var(--subtle-border);
+}
+
+.scan-summary-secondary dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 530;
+  line-height: 1.3;
+}
+
+.scan-summary-secondary dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 660;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.scan-history-dialog .scan-summary-primary,
+.scan-history-dialog .scan-summary-secondary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.scan-source-row > details > summary {
+  padding-inline: 8px;
+  margin-inline: -8px;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.12s ease;
+}
+
+.scan-source-row > details > summary:hover {
+  background: var(--surface);
+}
+
+.scan-source-row > details > summary > .badge {
+  flex: none;
+}
+
+.scan-source-name {
+  min-inline-size: 0;
+}
+
+.scan-source-name small {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 2. Linked Procurement Files (AttachmentMonitor) */
+.attachment-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block-end: 14px;
+  border-block-end: 1px solid var(--subtle-border);
+}
+
+.attachment-stats-wrap {
+  display: grid;
+  gap: 14px;
+}
+
+.attachment-headline-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.attachment-headline-stats > div {
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.attachment-headline-stats dt {
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.attachment-headline-stats dd {
+  margin: 6px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.attachment-detail-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.attachment-detail-label {
+  font-size: 11px;
+  font-weight: 640;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted);
+}
+
+.attachment-detail-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 6px 10px;
+  margin: 0;
+}
+
+.attachment-detail-stats > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  border: 1px solid var(--subtle-border);
+}
+
+.attachment-detail-stats dt {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 520;
+  line-height: 1.3;
+}
+
+.attachment-detail-stats dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 3. Coverage & Recovery + Insights Numeric Tables */
+.coverage-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding: 13px 22px;
+  background: var(--surface);
+  border-block-end: 1px solid var(--subtle-border);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--soft-text);
+}
+
+.coverage-meta-timestamp {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--subtle-border);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.num-col {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.num-muted {
+  color: var(--muted);
+}
+
+.coverage-active-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 28px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  border: 1px solid var(--teal-border);
+  color: var(--teal);
+  font-weight: 660;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.coverage-sources-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.coverage-sources-toolbar > p {
+  flex: 1 1 320px;
+}
+
+.coverage-totals-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0;
+}
+
+.coverage-totals-strip > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+  font-size: 12px;
+}
+
+.coverage-totals-strip dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.coverage-totals-strip dd {
+  margin: 0;
+  color: var(--text);
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Insights breakdown subtle rhythm */
+.insights-breakdown li {
+  padding-inline: 8px;
+  margin-inline: -8px;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.12s ease;
+}
+
+.insights-breakdown li:hover {
+  background: var(--surface);
+}
+
+/* Phase 11 Overview Grouping & Disposition Pills */
+.kpi-group {
+  display: grid;
+  gap: 8px;
+}
+
+.kpi-group-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 640;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--muted);
+}
+
+.disposition-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.disposition-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--subtle-border);
+  font-size: 12.5px;
+  color: var(--soft-text);
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+a.disposition-pill:hover {
+  border-color: var(--teal-border);
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.disposition-pill strong {
+  font-weight: 670;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+a.disposition-pill:hover strong {
+  color: var(--teal);
+}
+
+/* Phase 11 Verification Workspace Controls & Breakdown */
+.verification-control-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+}
+
+.verification-control-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--soft-text);
+}
+
+.verification-control-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.verification-workspace-summary {
+  display: grid;
+  gap: 10px;
+}
+
+.verification-hold-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.verification-hold-strip > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--subtle-border);
+  font-size: 12px;
+}
+
+.verification-hold-strip dt {
+  color: var(--muted);
+  font-weight: 530;
+}
+
+.verification-hold-strip dd {
+  margin: 0;
+  color: var(--text);
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+}
+
+.verification-job-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.verification-priority-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--subtle-border);
+  color: var(--soft-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1160px) {
+  .scan-mode-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1040px) {
+  .scan-summary-primary,
+  .scan-summary-secondary,
+  .attachment-headline-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) {
+  .verification-state-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .verification-job-actions .text-link { margin-inline-start: 0; }
+}
+
+@media (max-width: 640px) {
+  .scan-mode-grid-4 { grid-template-columns: minmax(0, 1fr); }
+  .scan-summary-primary,
+  .scan-summary-secondary,
+  .scan-history-dialog .scan-summary-primary,
+  .scan-history-dialog .scan-summary-secondary,
+  .attachment-headline-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 530px) {
+  .tender-status-tabs { padding-inline: 16px; }
+  .tender-scope, .verification-jobs, .manual-tender-import, .coverage-meta-strip { padding-inline: 16px; }
+  .verification-state-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -26,10 +26,10 @@ def closing_html(day, *, starts=1, link=SECOND_HREF):
 def test_closing_page_is_comprehensive_only_and_pagination_stays_in_the_anonymous_session(monkeypatch):
     adapter = ADAPTERS["cppp"]
     quick, = adapter.plan()
-    first, = adapter.plan_comprehensive()
+    first = adapter.plan_comprehensive()[0]
     day = datetime.now(nic_portal.IST).date().isoformat()
     assert quick.key == "latest-home"
-    assert not hasattr(adapter, "plan_deep")
+    assert adapter.plan_deep()
     assert first == nic_portal.closing_page("cppp", day, 1)
 
     requests = []
@@ -91,7 +91,7 @@ def test_closing_page_rejects_foreign_links_stale_dates_and_missing_ordinals(mon
 
 def test_closing_page_stops_on_captcha(monkeypatch):
     adapter = ADAPTERS["cppp"]
-    first, = adapter.plan_comprehensive()
+    first = adapter.plan_comprehensive()[0]
     monkeypatch.setattr(nic_portal, "check_robots", lambda *args: None)
     monkeypatch.setattr(nic_portal, "public_get", lambda *args, **kwargs: b'<input id="captchaText">')
     with pytest.raises(FetchError) as blocked:

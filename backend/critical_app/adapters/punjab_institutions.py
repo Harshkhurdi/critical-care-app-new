@@ -1,20 +1,26 @@
 """Read dated institutional tender registers from ICMR, GMC Patiala and NHM Punjab."""
 
+from datetime import datetime
+from hashlib import sha256
 from html.parser import HTMLParser
 from collections import Counter
 import re
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 from .hll import gem_reference
 from .institutional import InstitutionalListingAdapter, listed_date
 from .institutional_candidates import NON_ACQUISITION, SUPPLEMENTAL, equipment_signals
 from .listings import excluded_institution, stable_hash
+from .public_http import HTML_LIMIT, check_robots, has_captcha, public_get
 from .tables import PublicTable, table_rows
-from .types import PageSpec
+from .types import FetchedPage, FetchError, PageSpec
 
 ICMR = "icmr"
 ICMR_URL = "https://www.icmr.gov.in/tenders"
 ICMR_DEEP_PAGE_COUNT = 6
+ICMR_MAX_DEEP_PAGES = 10
+IST = ZoneInfo("Asia/Kolkata")
 PATIALA = "gmc-patiala"
 PATIALA_URL = "https://tenders.gmcpatiala.edu.in/"
 NHM = "nhm-punjab"
@@ -23,8 +29,14 @@ NHM_URL = "https://nhm.punjab.gov.in/nhmwebsite/tender.php"
 ICMR_HEADERS = ("Serial Number", "Title", "Link", "Last Date")
 PATIALA_HEADERS = ("Date of Submission", "Tender", "Last Date of Submission", "File", "Status")
 SUPPLEMENT = re.compile(
-    r"\b(?:amendment|amended tender|date extended|minutes|pre[ -]?bid|reply|objections? received)\b", re.I,
+    r"\b(?:amendment|amended tender|revised tender|date extended|extension of (?:last )?date|time extension|"
+    r"minutes|pre[ -]?bid|reply|objections? received|technical evaluation|shortlisted|"
+    r"(?:price|technical|financial)\s+bids?\s+opening|opening\s+of\s+(?:price|technical|financial)\s+bids?)\b",
+    re.I,
 )
+NIC_REFERENCE = re.compile(r"\b(20\d{2}_[A-Z0-9]{2,12}_\d{3,12}_\d{1,4})\b")
+ICMR_PAGE_LINK = re.compile(r"[?&]page=([1-9][0-9]*)\b")
+FILENAME_DATED = re.compile(r"\bdated[\s._-]+(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b", re.I)
 SERVICE_ONLY = re.compile(r"\b(?:amc|cmc|spare parts|annual maintenance)\b", re.I)
 ACCESSORY_ONLY = re.compile(
     r"\b(?:c[ -]arm (?:compatibility|monitors?|covers?)|ventilator (?:circuits?|tubing|filters?)|"
@@ -34,9 +46,13 @@ ACCESSORY_ONLY = re.compile(
 
 DOCUMENT_PATHS = {
     "www.icmr.gov.in": r"/icmrobject/(?:uploads/Tender|custom_data)/[0-9]{10}_[^/]{1,240}\.pdf",
-    "tenders.gmcpatiala.edu.in": r"/uploads/[^/]{1,240}\.pdf",
+    "tenders.gmcpatiala.edu.in": r"/uploads/[^/]{1,240}\.(?:pdf|jpe?g)",
     "nhm.punjab.gov.in": r"/advertisements/tenders/[^/]{1,240}\.(?:pdf|xlsx?)",
 }
+
+
+def _safe_path_text(text: str) -> bool:
+    return all(ch == "\xa0" or ch.isprintable() for ch in text)
 
 
 def document_route(value: str) -> tuple[str, str] | None:
@@ -49,7 +65,7 @@ def document_route(value: str) -> tuple[str, str] | None:
     pattern = DOCUMENT_PATHS.get(url.netloc)
     if (
         url.scheme != "https" or url.query or url.fragment or not pattern
-        or not value.isprintable() or not path.isprintable()
+        or not _safe_path_text(value) or not _safe_path_text(path)
         or any(character in path for character in ("\\", "%", "#", "?", "\ufffd"))
         or not re.fullmatch(pattern, path, re.I)
     ):
@@ -72,6 +88,51 @@ def linked_documents(listing_url, links):
     return documents, unknown
 
 
+def extract_official_reference(title: str) -> str | None:
+    gem_ref = gem_reference(title)
+    if gem_ref:
+        return gem_ref
+    nic_refs = set(NIC_REFERENCE.findall(title))
+    if len(nic_refs) == 1:
+        return nic_refs.pop()
+    return None
+
+
+def filename_dated_iso(url: str) -> str | None:
+    try:
+        path = unquote(urlsplit(url).path)
+    except ValueError:
+        return None
+    matches = FILENAME_DATED.findall(path)
+    if len(matches) != 1:
+        return None
+    day, month, year = matches[0]
+    return listed_date(f"{int(day):02d}-{int(month):02d}-{year}", "%d-%m-%Y")
+
+
+def icmr_total_pages(html: str) -> int | None:
+    linked = [int(num) for num in ICMR_PAGE_LINK.findall(html)]
+    return max(linked) if linked else None
+
+
+def icmr_page_spec(number: int) -> PageSpec:
+    return PageSpec(f"tenders-{number}", number, ICMR_URL if number == 1 else f"{ICMR_URL}?page={number}")
+
+
+def icmr_followup_pages(
+    html: str, page: PageSpec, notices: list[dict], today_iso: str | None = None,
+) -> tuple[PageSpec, ...]:
+    if not ICMR_DEEP_PAGE_COUNT <= page.number < ICMR_MAX_DEEP_PAGES:
+        return ()
+    total_pages = icmr_total_pages(html)
+    next_number = page.number + 1
+    if not total_pages or next_number > total_pages:
+        return ()
+    cutoff = today_iso or datetime.now(IST).date().isoformat()
+    has_open = any((notice.get("listed_end_date") or "") >= cutoff for notice in notices)
+    return (icmr_page_spec(next_number),) if has_open else ()
+
+
 def build_notice(source, title, documents, unknown, page, **metadata):
     supplemental = bool(SUPPLEMENTAL.search(title) or SUPPLEMENT.search(title))
     usable = not supplemental and not (NON_ACQUISITION.search(title) or SERVICE_ONLY.search(title))
@@ -87,7 +148,7 @@ def build_notice(source, title, documents, unknown, page, **metadata):
     return {
         "key": stable_hash(*identity),
         "kind": "supplemental" if supplemental else "tender",
-        "reference": gem_reference(title) if source == ICMR and not supplemental else None,
+        "reference": extract_official_reference(title),
         "listing_title": title,
         "url": primary or page.url,
         "linked_notices": [{"label": label, "url": url} for url, (label, _) in documents.items() if url != primary],
@@ -165,10 +226,13 @@ def parse_patiala(html, page):
             raise ValueError("The GMC Patiala tender register has an unexpected row.")
         title = row[1].text
         documents, unknown = linked_documents(page.url, [("Listed document", url) for url in row[3].links])
+        start_date = listed_date(row[0].text, "%Y-%m-%d")
+        end_date = listed_date(row[2].text, "%Y-%m-%d")
         notices.append(build_notice(
             PATIALA, title, documents, unknown, page,
+            listed_start_date=start_date if start_date and (not end_date or start_date <= end_date) else None,
             listed_first_date_text=row[0].text or None,
-            listed_end_date=listed_date(row[2].text, "%Y-%m-%d"),
+            listed_end_date=end_date,
             listed_end_date_text=row[2].text or None,
             listed_status_text=row[4].text or None,
         ))
@@ -250,9 +314,19 @@ def parse_nhm(html, page):
         if not title or section not in {"active", "inactive"}:
             raise ValueError("NHM Punjab returned an unexpected tender article.")
         documents, unknown = linked_documents(page.url, links)
-        notices.append(build_notice(
+        notice = build_notice(
             NHM, title, documents, unknown, page, listed_section="active" if section == "active" else "closed",
-        ))
+        )
+        doc_date = filename_dated_iso(notice["url"]) if notice["url"] != page.url else None
+        if doc_date:
+            notice["listed_document_date"] = doc_date
+        corrigenda = sum(
+            1 for item in notice["linked_notices"]
+            if SUPPLEMENTAL.search(item["label"]) or SUPPLEMENT.search(item["label"])
+        )
+        if corrigenda:
+            notice["corrigendum_link_count"] = corrigenda
+        notices.append(notice)
     return notices
 
 
@@ -261,16 +335,31 @@ class ICMRAdapter(InstitutionalListingAdapter):
         return [self.pages[0]]
 
     def plan_deep(self):
-        return list(self.pages)
+        return list(self.pages[:ICMR_DEEP_PAGE_COUNT])
+
+    def fetch(self, page):
+        if not self.accepts_page(page):
+            raise FetchError("UNSUPPORTED_PAGE", "The requested page is outside the verified listing.")
+        check_robots(page.url, "https://www.icmr.gov.in/robots.txt")
+        body = public_get(page.url, content_type="text/html", limit=HTML_LIMIT)
+        try:
+            html = body.decode("utf-8-sig")
+            notices = parse_icmr(html, page)
+        except (ValueError, UnicodeError):
+            if has_captcha(body.decode("utf-8", errors="replace")):
+                raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.") from None
+            raise FetchError("PARSE_ERROR", "The source no longer matches the expected listing.") from None
+        followups = icmr_followup_pages(html, page, notices)
+        total_pages = icmr_total_pages(html)
+        scope = f"{self.scope} Observed {total_pages} live listing pages." if total_pages else self.scope
+        return FetchedPage(notices, len(body), sha256(body).hexdigest(), page, followups, scope_limit=scope)
 
 
 ICMR_ADAPTER = ICMRAdapter(
-    ICMR, (PageSpec("tenders-1", 1, ICMR_URL),) + tuple(
-        PageSpec(f"tenders-{number}", number, f"{ICMR_URL}?page={number}")
-        for number in range(2, ICMR_DEEP_PAGE_COUNT + 1)
-    ),
+    ICMR, tuple(icmr_page_spec(number) for number in range(1, ICMR_MAX_DEEP_PAGES + 1)),
     parse_icmr, "icmr-tenders-v1",
-    "ICMR's public tender register and linked notices. Quick reads page one and Deep reads pages one to six. "
+    "ICMR's public tender register and linked notices. Quick reads page one and Deep reads pages one to six "
+    "plus date-aware dynamic follow-ups up to page ten when open deadlines continue past page six. "
     "Older pages, separate CPPP and GeM notices, exact submission windows and delivery need additional checks.",
 )
 PATIALA_ADAPTER = InstitutionalListingAdapter(

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Panel, TextLink, safeSource } from "./dashboard-ui";
+import "./tender-visibility.css";
 
 type Cell = {
   region: string; region_key: string; equipment: string; equipment_key: string;
@@ -52,19 +53,26 @@ export function CoverageMatrix() {
   }, []);
 
   return <Panel title="Regional equipment coverage">
-    {loadFailed ? <p role="alert">Coverage could not be loaded.</p> : null}
-    {!matrix && !loadFailed ? <p>Loading regional coverage…</p> : null}
+    {loadFailed ? <div className="panel-body"><p className="panel-note" role="alert">Coverage could not be loaded.</p></div> : null}
+    {!matrix && !loadFailed ? <div className="panel-body"><p className="panel-note">Loading regional coverage…</p></div> : null}
     {matrix ? <>
-      <p>{matrix.basis}</p>
-      <p>{matrix.scope_scan ? `Scan started ${scanDate.format(new Date(matrix.scope_scan.started_at))} IST (${matrix.scope_scan.status}).` : "No scan has run yet."}</p>
+      <div className="coverage-meta-strip">
+        <span>{matrix.basis}</span>
+        <span className="coverage-meta-timestamp">{matrix.scope_scan ? `Scan started ${scanDate.format(new Date(matrix.scope_scan.started_at))} IST (${matrix.scope_scan.status}).` : "No scan has run yet."}</span>
+      </div>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Regional equipment coverage table">
         <table aria-label="Regional equipment coverage">
-          <thead><tr><th scope="col">Region</th><th scope="col">Equipment</th><th scope="col">Candidates</th>
-            <th scope="col">Confirmed equipment</th><th scope="col">Verified delivery</th><th scope="col">Verified active</th>
+          <thead><tr><th scope="col">Region</th><th scope="col">Equipment</th><th scope="col" className="num-col">Candidates</th>
+            <th scope="col" className="num-col">Confirmed equipment</th><th scope="col" className="num-col">Verified delivery</th><th scope="col" className="num-col">Verified active</th>
             <th scope="col">Regional discovery</th></tr></thead>
           <tbody>{matrix.rows.map((row) => <tr key={`${row.region_key}:${row.equipment_key}`}>
-            <th scope="row">{row.region}</th><td>{row.equipment}</td><td>{row.candidates}</td>
-            <td>{row.confirmed_equipment}</td><td>{row.verified_delivery}</td><td>{row.verified_active}</td>
+            <th scope="row">{row.region}</th><td>{row.equipment}</td>
+            <td className={`num-col${row.candidates ? "" : " num-muted"}`}>{row.candidates}</td>
+            <td className={`num-col${row.confirmed_equipment ? "" : " num-muted"}`}>{row.confirmed_equipment}</td>
+            <td className={`num-col${row.verified_delivery ? "" : " num-muted"}`}>{row.verified_delivery}</td>
+            <td className={`num-col${row.verified_active ? "" : " num-muted"}`}>
+              {row.verified_active > 0 ? <span className="coverage-active-pill">{row.verified_active}</span> : row.verified_active}
+            </td>
             <td><details><summary>{row.regional_pages_processed} pages checked · {row.regional_pages_remaining} remaining</summary>
               {row.result ? <p>{row.result}</p> : null}
               {row.last_verified_status ? <p>Last verified status {scanDate.format(new Date(row.last_verified_status))} IST</p> : null}
@@ -107,21 +115,28 @@ export function SourceRequirements() {
   }) ?? [];
 
   return <Panel title="Required procurement sources">
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="panel-disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>View source-completeness matrix</summary>
-      {error ? <p role="alert">Required source coverage could not be loaded.</p> : null}
-      {!data && !error ? <p>Checking source coverage…</p> : null}
+      <div className="panel-disclosure-body">
+      {error ? <p className="panel-note" role="alert">Required source coverage could not be loaded.</p> : null}
+      {!data && !error ? <p className="panel-note">Checking source coverage…</p> : null}
       {data ? <>
-        <p>{data.basis}</p>
-        <p>{data.totals.registered} registered · {Object.entries(automationLabels).map(([key, label]) =>
-          `${data.totals[key] ?? 0} ${label.toLowerCase()}`).join(" · ")}</p>
-        <label>Filter procurement sources{" "}<select value={filter} onChange={(event) => setFilter(event.target.value)}>
-          <option value="all">All sources</option><option value="attention">Requiring attention</option>
-          <option value="eligible">Eligible remaining work</option>
-          {Object.entries(automationLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
-        {rows.length === 0 ? <p>No sources match this filter.</p> : null}
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Source-completeness matrix">
+        <div className="coverage-sources-toolbar">
+          <p className="panel-note">{data.basis}</p>
+          <label className="panel-filter-row">Filter procurement sources{" "}<select value={filter} onChange={(event) => setFilter(event.target.value)}>
+            <option value="all">All sources</option><option value="attention">Requiring attention</option>
+            <option value="eligible">Eligible remaining work</option>
+            {Object.entries(automationLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
+        </div>
+        <dl className="coverage-totals-strip">
+          <div><dd>{data.totals.registered}</dd><dt>registered</dt></div>
+          {Object.entries(automationLabels).map(([key, label]) => (
+            <div key={key}><dd>{data.totals[key] ?? 0}</dd><dt>{label.toLowerCase()}</dt></div>
+          ))}
+        </dl>
+        {rows.length === 0 ? <p className="panel-note">No sources match this filter.</p> : null}
+        <div className="table-scroll panel-table-wrap" tabIndex={0} role="region" aria-label="Source-completeness matrix">
           <table aria-label="Required procurement sources"><thead><tr>
             <th scope="col">Source</th><th scope="col">Registry and automation</th><th scope="col">Discovery scope</th>
             <th scope="col">Saved tenders</th><th scope="col">Evidence routes</th><th scope="col">Last successful listing check</th>
@@ -161,6 +176,7 @@ export function SourceRequirements() {
           })}</tbody></table>
         </div>
       </> : null}
+      </div>
     </details>
   </Panel>;
 }

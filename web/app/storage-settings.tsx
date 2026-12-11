@@ -169,114 +169,141 @@ export function StorageSettings() {
 
   return (
     <Panel title="Storage and backups" subtitle="Manage the database and files on this Mac.">
-      {error ? <p role="alert">{error}</p> : null}
-      {message ? <p role="status">{message}</p> : null}
-      {!storage || !settings ? <p>{error ? "Storage information could not be loaded." : "Checking local storage…"}</p> : <>
-        {storage.disk_free < storage.low_disk_threshold ? <p role="alert">Disk space is below the automatic download and backup threshold.</p> : null}
-        <dl className="storage-readouts">
-          {[
-            ["Available disk", `${size(storage.disk_free)} of ${size(storage.disk_total)}`],
-            ["PostgreSQL", size(storage.postgres_bytes)],
-            ["Protected originals", `${size(storage.protected_documents.bytes)} · ${storage.protected_documents.count}`],
-            ["Temporary and browser data", size(storage.temporary_bytes + storage.browser_bytes)],
-            ["Service logs", size(storage.log_bytes)],
-            ["Backups", size(storage.backups.reduce((sum, backup) => sum + backup.bytes, 0))],
-          ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-        </dl>
-        {storage.warnings?.map((warning) => <p key={warning} role="status">{warning}</p>)}
-        {storage.budgets ? <dl className="storage-readouts">
-          {budgetFields.map(([kind, , label]) => {
-            const budget = storage.budgets![kind];
-            return <div key={kind}><dt>{label} budget</dt><dd>{size(budget.used_bytes)} of {size(budget.limit_bytes)}</dd></div>;
-          })}
-        </dl> : null}
-        {storage.protected_documents.pinned_count !== undefined ? <ProtectedOriginals pinnedCount={storage.protected_documents.pinned_count}
-          refreshStorage={async () => setStorage(await api<Storage>())} /> : null}
-        {storage.postgres_diagnostics ? <PostgresStorage diagnostics={storage.postgres_diagnostics} /> : null}
-        {storage.daily_samples?.length ? <details><summary>Daily storage measurements</summary><ul className="checks">
-          {storage.daily_samples.map((sample) => <li key={sample.observed_at}><div>
-            <strong>{date.format(new Date(sample.observed_at))} IST</strong>
-            <p>{size(sample.postgres_bytes)} database · {size(sample.protected_bytes)} originals · {size(sample.temporary_bytes)} temporary · {size(sample.logs_cache_bytes)} logs and cache</p>
-          </div></li>)}
-        </ul></details> : null}
-        <form className="storage-form" onSubmit={(event) => {
-          event.preventDefault();
-          void run(() => api("/settings", send("PUT", settings)), "Storage settings saved.");
-        }}>
-          <label>Keep temporary files (days)<input type="number" min={1} max={30} required value={settings.temporary_days}
-            onChange={(event) => setSettings({ ...settings, temporary_days: Number(event.target.value) })} /></label>
-          <label>Backups to retain<input type="number" min={1} max={30} required value={settings.backup_retention}
-            onChange={(event) => setSettings({ ...settings, backup_retention: Number(event.target.value) })} /></label>
-          <label>Database backup schedule<select value={settings.backup_interval_hours}
-            onChange={(event) => setSettings({ ...settings, backup_interval_hours: Number(event.target.value) as Settings["backup_interval_hours"] })}>
-            <option value={0}>Off</option><option value={24}>Daily while running</option><option value={168}>Weekly while running</option>
-          </select></label>
-          {budgetFields.map(([kind, setting, label]) => settings[setting] === undefined ? null :
-            <label key={kind}>{label} budget (MiB)<input type="number" min={1} max={Math.floor((2 ** 53 - 1) / mib)} step="any" required
-              value={settings[setting] / mib} onChange={(event) => setSettings({ ...settings, [setting]: Math.round(Number(event.target.value) * mib) })} /></label>)}
-          {settings.disposable_days === undefined ? null : <label>Disposable PDF retention (days)
-            <input type="number" min={1} max={365} required value={settings.disposable_days}
-              onChange={(event) => setSettings({ ...settings, disposable_days: Number(event.target.value) })} /></label>}
-          {settings.log_retention_days === undefined ? null : <label>Archived log retention (days)
-            <input type="number" min={1} max={365} required value={settings.log_retention_days}
-              onChange={(event) => setSettings({ ...settings, log_retention_days: Number(event.target.value) })} /></label>}
-          <button className="button" disabled={pending}>Save settings</button>
-        </form>
-        <div className="storage-actions">
-          <button className="button" type="button" disabled={pending} onClick={() => void run(
-            () => api<{ reclaimed_bytes: number; files_removed: number }>("/cleanup", send("POST", {})),
-            (result) => `Safe cleanup reclaimed ${size(result.reclaimed_bytes)} across ${result.files_removed} files.`,
-          )}>
-            <HardDrive size={16} /> Run Safe Cleanup
-          </button>
-          <button className="button" type="button" disabled={pending} onClick={() => void run(() => api("/backups", send("POST", { kind: "database" })), "Database backup created and checked.")}>
-            <Database size={16} /> Back Up Database
-          </button>
-          <button className="button" type="button" disabled={pending} onClick={() => void run(() => api("/backups", send("POST", { kind: "complete" })), "Complete backup created and checked.")}>
-            <Download size={16} /> Back Up Database and Documents
-          </button>
-          <button className="button" type="button" disabled={pending} onClick={() => setConfirmHistory(true)}>
-            Clear Operational Scan History
-          </button>
-        </div>
-        {confirmHistory ? <div role="group" aria-label="Confirm history cleanup">
-          <p>Remove activity events from scans that finished more than 30 days ago. Tender records and page checkpoints are kept.</p>
+      <div className="storage-panel-body">
+      {error ? <p className="storage-alert" role="alert">{error}</p> : null}
+      {message ? <p className="storage-status" role="status">{message}</p> : null}
+      {!storage || !settings ? <p className="panel-note">{error ? "Storage information could not be loaded." : "Checking local storage…"}</p> : <>
+        {storage.disk_free < storage.low_disk_threshold ? <p className="storage-alert" role="alert">Disk space is below the automatic download and backup threshold.</p> : null}
+        <section className="storage-section">
+          <h3 className="storage-section-title">Storage usage &amp; budgets</h3>
+          <dl className="storage-readouts">
+            {[
+              ["Available disk", `${size(storage.disk_free)} of ${size(storage.disk_total)}`],
+              ["PostgreSQL", size(storage.postgres_bytes)],
+              ["Protected originals", `${size(storage.protected_documents.bytes)} · ${storage.protected_documents.count}`],
+              ["Temporary and browser data", size(storage.temporary_bytes + storage.browser_bytes)],
+              ["Service logs", size(storage.log_bytes)],
+              ["Backups", size(storage.backups.reduce((sum, backup) => sum + backup.bytes, 0))],
+            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+          </dl>
+          {storage.warnings?.map((warning) => <p className="storage-status" key={warning} role="status">{warning}</p>)}
+          {storage.budgets ? <dl className="storage-readouts storage-readouts-budgets">
+            {budgetFields.map(([kind, , label]) => {
+              const budget = storage.budgets![kind];
+              return <div key={kind}><dt>{label} budget</dt><dd>{size(budget.used_bytes)} of {size(budget.limit_bytes)}</dd></div>;
+            })}
+          </dl> : null}
+        </section>
+
+        {storage.protected_documents.pinned_count !== undefined || storage.postgres_diagnostics || storage.daily_samples?.length ? (
+          <section className="storage-section">
+            <h3 className="storage-section-title">Storage inspection</h3>
+            <div className="storage-disclosures">
+              {storage.protected_documents.pinned_count !== undefined ? <ProtectedOriginals pinnedCount={storage.protected_documents.pinned_count}
+                refreshStorage={async () => setStorage(await api<Storage>())} /> : null}
+              {storage.postgres_diagnostics ? <PostgresStorage diagnostics={storage.postgres_diagnostics} /> : null}
+              {storage.daily_samples?.length ? <details><summary>Daily storage measurements</summary><ul className="checks">
+                {storage.daily_samples.map((sample) => <li key={sample.observed_at}><div>
+                  <strong>{date.format(new Date(sample.observed_at))} IST</strong>
+                  <p>{size(sample.postgres_bytes)} database · {size(sample.protected_bytes)} originals · {size(sample.temporary_bytes)} temporary · {size(sample.logs_cache_bytes)} logs and cache</p>
+                </div></li>)}
+              </ul></details> : null}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="storage-section">
+          <h3 className="storage-section-title">Retention &amp; budget configuration</h3>
+          <form className="storage-form" onSubmit={(event) => {
+            event.preventDefault();
+            void run(() => api("/settings", send("PUT", settings)), "Storage settings saved.");
+          }}>
+            <label>Keep temporary files (days)<input type="number" min={1} max={30} required value={settings.temporary_days}
+              onChange={(event) => setSettings({ ...settings, temporary_days: Number(event.target.value) })} /></label>
+            <label>Backups to retain<input type="number" min={1} max={30} required value={settings.backup_retention}
+              onChange={(event) => setSettings({ ...settings, backup_retention: Number(event.target.value) })} /></label>
+            <label>Database backup schedule<select value={settings.backup_interval_hours}
+              onChange={(event) => setSettings({ ...settings, backup_interval_hours: Number(event.target.value) as Settings["backup_interval_hours"] })}>
+              <option value={0}>Off</option><option value={24}>Daily while running</option><option value={168}>Weekly while running</option>
+            </select></label>
+            {budgetFields.map(([kind, setting, label]) => settings[setting] === undefined ? null :
+              <label key={kind}>{label} budget (MiB)<input type="number" min={1} max={Math.floor((2 ** 53 - 1) / mib)} step="any" required
+                value={settings[setting] / mib} onChange={(event) => setSettings({ ...settings, [setting]: Math.round(Number(event.target.value) * mib) })} /></label>)}
+            {settings.disposable_days === undefined ? null : <label>Disposable PDF retention (days)
+              <input type="number" min={1} max={365} required value={settings.disposable_days}
+                onChange={(event) => setSettings({ ...settings, disposable_days: Number(event.target.value) })} /></label>}
+            {settings.log_retention_days === undefined ? null : <label>Archived log retention (days)
+              <input type="number" min={1} max={365} required value={settings.log_retention_days}
+                onChange={(event) => setSettings({ ...settings, log_retention_days: Number(event.target.value) })} /></label>}
+            <div className="storage-form-footer">
+              <button className="button scan-primary" disabled={pending}>Save settings</button>
+            </div>
+          </form>
+        </section>
+
+        <section className="storage-section">
+          <h3 className="storage-section-title">Maintenance &amp; backups</h3>
           <div className="storage-actions">
-            <button className="button" type="button" onClick={() => setConfirmHistory(false)}>Keep history</button>
-            <button className="button" type="button" disabled={pending} onClick={() => {
-              setConfirmHistory(false);
-              void run(() => api("/clear-old-scan-history", send("POST", {})), "Old scan events cleared.");
-            }}>Confirm cleanup</button>
+            <button className="button" type="button" disabled={pending} onClick={() => void run(
+              () => api<{ reclaimed_bytes: number; files_removed: number }>("/cleanup", send("POST", {})),
+              (result) => `Safe cleanup reclaimed ${size(result.reclaimed_bytes)} across ${result.files_removed} files.`,
+            )}>
+              <HardDrive size={16} /> Run Safe Cleanup
+            </button>
+            <button className="button" type="button" disabled={pending} onClick={() => void run(() => api("/backups", send("POST", { kind: "database" })), "Database backup created and checked.")}>
+              <Database size={16} /> Back Up Database
+            </button>
+            <button className="button" type="button" disabled={pending} onClick={() => void run(() => api("/backups", send("POST", { kind: "complete" })), "Complete backup created and checked.")}>
+              <Download size={16} /> Back Up Database and Documents
+            </button>
+            <button className="button" type="button" disabled={pending} onClick={() => setConfirmHistory(true)}>
+              Clear Operational Scan History
+            </button>
           </div>
-        </div> : null}
-        {pending ? <p role="status">Local storage operation in progress…</p> : null}
-        {storage.backups.length ? <ul className="checks">
-          {storage.backups.map((backup) => <li key={backup.id}>
-            <div><strong>{backup.kind === "complete" ? "Database and documents" : "Database"}</strong><p>{date.format(new Date(backup.created_at))} · {size(backup.bytes)}</p>
-              {backup.sha256 ? <details><summary>Backup checksum</summary><p>Keep this SHA-256 separately for recovery on another Mac.</p><code className="storage-digest">{backup.sha256}</code></details> : null}</div>
-            <a className="text-link" href={`/backend/storage/backups/${backup.id}`}>Download backup</a>
-          </li>)}
-        </ul> : <p>No backups have been recorded.</p>}
-        {storage.activity.length ? <details><summary>Storage activity</summary><ul className="checks">
-          {storage.activity.map((entry, index) => <li key={`${entry.at}-${index}`}>
-            <div><strong>{entry.detail}</strong><p>{date.format(new Date(entry.at))} · {size(entry.bytes)}</p></div>
-          </li>)}
-        </ul></details> : null}
-        <details className="storage-reset">
-          <summary>Reset Collected Tender Data</summary>
-          <p>This removes all saved tenders, evidence, document originals, scan records and browser sessions. Settings, source definitions and existing backups are kept.</p>
-          <ol>
-            <li>Open <code>reset_collected.command</code> in the CriticalCare project folder in Finder.</li>
-            <li>Choose whether to create a complete backup. Type <code>RESET COLLECTED TENDER DATA</code> when prompted.</li>
-            <li>The command stops the local services and shows each cleanup step. If interrupted, reopen it to resume. After verification, reopen <code>start.command</code>.</li>
-          </ol>
-          {storage.last_reset ? <div role="status"><strong>Last verified reset</strong>
-            <p>{date.format(new Date(storage.last_reset.completed_at))} · {size(storage.last_reset.file_bytes_removed)} of managed files removed</p>
-            <ul>{storage.last_reset.steps.map((step) => <li key={step}>{step}</li>)}</ul>
-            {storage.last_reset.backup_file ? <p>Backup saved as {storage.last_reset.backup_file}</p> : null}
+          {confirmHistory ? <div className="storage-confirm" role="group" aria-label="Confirm history cleanup">
+            <p>Remove activity events from scans that finished more than 30 days ago. Tender records and page checkpoints are kept.</p>
+            <div className="storage-actions">
+              <button className="button" type="button" onClick={() => setConfirmHistory(false)}>Keep history</button>
+              <button className="button" type="button" disabled={pending} onClick={() => {
+                setConfirmHistory(false);
+                void run(() => api("/clear-old-scan-history", send("POST", {})), "Old scan events cleared.");
+              }}>Confirm cleanup</button>
+            </div>
           </div> : null}
-        </details>
+          {pending ? <p className="storage-status" role="status">Local storage operation in progress…</p> : null}
+          {storage.backups.length ? <ul className="checks storage-backup-list">
+            {storage.backups.map((backup) => <li key={backup.id}>
+              <div><strong>{backup.kind === "complete" ? "Database and documents" : "Database"}</strong><p>{date.format(new Date(backup.created_at))} · {size(backup.bytes)}</p>
+                {backup.sha256 ? <details><summary>Backup checksum</summary><p>Keep this SHA-256 separately for recovery on another Mac.</p><code className="storage-digest">{backup.sha256}</code></details> : null}</div>
+              <a className="text-link" href={`/backend/storage/backups/${backup.id}`}>Download backup</a>
+            </li>)}
+          </ul> : <p className="panel-note">No backups have been recorded.</p>}
+          {storage.activity.length ? <details><summary>Storage activity</summary><ul className="checks">
+            {storage.activity.map((entry, index) => <li key={`${entry.at}-${index}`}>
+              <div><strong>{entry.detail}</strong><p>{date.format(new Date(entry.at))} · {size(entry.bytes)}</p></div>
+            </li>)}
+          </ul></details> : null}
+        </section>
+
+        <section className="storage-section">
+          <h3 className="storage-section-title">Danger zone</h3>
+          <details className="storage-reset">
+            <summary>Reset Collected Tender Data</summary>
+            <p>This removes all saved tenders, evidence, document originals, scan records and browser sessions. Settings, source definitions and existing backups are kept.</p>
+            <ol>
+              <li>Open <code>reset_collected.command</code> in the CriticalCare project folder in Finder.</li>
+              <li>Choose whether to create a complete backup. Type <code>RESET COLLECTED TENDER DATA</code> when prompted.</li>
+              <li>The command stops the local services and shows each cleanup step. If interrupted, reopen it to resume. After verification, reopen <code>start.command</code>.</li>
+            </ol>
+            {storage.last_reset ? <div role="status"><strong>Last verified reset</strong>
+              <p>{date.format(new Date(storage.last_reset.completed_at))} · {size(storage.last_reset.file_bytes_removed)} of managed files removed</p>
+              <ul>{storage.last_reset.steps.map((step) => <li key={step}>{step}</li>)}</ul>
+              {storage.last_reset.backup_file ? <p>Backup saved as {storage.last_reset.backup_file}</p> : null}
+            </div> : null}
+          </details>
+        </section>
       </>}
+      </div>
     </Panel>
   );
 }

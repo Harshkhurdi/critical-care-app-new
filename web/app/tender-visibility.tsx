@@ -10,6 +10,12 @@ export const tenderBuckets = [
   ["likely_active", "Likely Active"],
   ["awaiting_verification", "Awaiting Verification"],
   ["deadline_unknown", "Deadline Unknown"],
+  ["outside_target", "Outside Target Region"],
+  ["non_qualifying", "Non-qualifying"],
+  ["reverse_auction", "Reverse Auction"],
+  ["human_review", "Human Review"],
+  ["buyer_clarification", "Buyer Clarification"],
+  ["external_blocked", "External Evidence"],
   ["expired", "Expired"],
   ["cancelled", "Cancelled / Withdrawn"],
   ["excluded", "Excluded"],
@@ -17,7 +23,7 @@ export const tenderBuckets = [
 
 type TenderBucket = (typeof tenderBuckets)[number][0];
 export type TenderCounts = Partial<Record<TenderBucket, number | null>>;
-const scopes = ["confirmed", "recently_discovered", "recently_extended", "material_review", "closing_24h", "closing_3", "closing_7", "closing_14"] as const;
+const scopes = ["confirmed", "target_confirmed", "watchlist", "recently_discovered", "recently_extended", "material_review", "closing_24h", "closing_3", "closing_7", "closing_14"] as const;
 type Scope = (typeof scopes)[number];
 export type TenderSelection = { bucket: TenderBucket; category?: string; region?: string; scope?: Scope };
 export const defaultTenderSelection: TenderSelection = { bucket: "discovered" };
@@ -39,7 +45,9 @@ export function tenderHref({ bucket, category, region, scope }: TenderSelection)
 }
 
 const scopeLabel: Record<Scope, string> = {
-  confirmed: "Confirmed relevant equipment",
+  confirmed: "Confirmed qualifying equipment (all regions)",
+  target_confirmed: "Confirmed equipment in target regions",
+  watchlist: "Target buyer watchlist",
   recently_discovered: "Discovered in the past 7 days",
   recently_extended: "Deadline extensions recorded in the past 7 days",
   material_review: "Amendments awaiting review",
@@ -56,16 +64,26 @@ export function tenderScopeLabel(selection: TenderSelection, category?: string, 
 const statusPresentation: [TenderBucket, Tone][] = [
   ["verified_active", "ok"], ["verified_upcoming", "ok"], ["published_upcoming", "neutral"],
   ["cancelled", "bad"], ["expired", "neutral"], ["excluded", "neutral"],
-  ["likely_active", "warn"], ["deadline_unknown", "warn"], ["awaiting_verification", "warn"],
+  ["outside_target", "neutral"], ["non_qualifying", "neutral"], ["reverse_auction", "neutral"],
+  ["likely_active", "warn"], ["human_review", "warn"], ["buyer_clarification", "warn"],
+  ["external_blocked", "warn"], ["deadline_unknown", "warn"], ["awaiting_verification", "warn"],
 ];
 
-export function TenderLifecycle({ buckets }: { buckets: string[] }) {
-  const relevant = statusPresentation.filter(([bucket]) => buckets.includes(bucket));
+export function TenderLifecycle({ buckets, primaryDisposition }: { buckets: string[]; primaryDisposition?: string | null }) {
+  const combined = primaryDisposition && !buckets.includes(primaryDisposition)
+    ? [primaryDisposition, ...buckets]
+    : buckets;
+  const relevant = statusPresentation.filter(([bucket]) => combined.includes(bucket));
   return <div className="tender-lifecycle">
     {relevant.length ? relevant.map(([bucket, tone]) => (
       <Badge key={bucket} tone={tone}>{tenderBuckets.find(([key]) => key === bucket)?.[1]}</Badge>
     )) : <Badge>Discovered candidate</Badge>}
   </div>;
+}
+
+export function DispositionExplanation({ explanation }: { explanation?: string | null }) {
+  if (!explanation) return null;
+  return <p className="tender-context tender-disposition-explanation">{explanation}</p>;
 }
 
 export function TenderReasons({ reasons, compact = false }: { reasons: string[]; compact?: boolean }) {
@@ -98,6 +116,7 @@ export function TenderStatusTabs({ selection, counts }: { selection: TenderSelec
     event.preventDefault();
     const target = document.getElementById(`tender-tab-${tenderBuckets[next][0]}`);
     target?.focus();
+    target?.scrollIntoView({ block: "nearest", inline: "nearest" });
     target?.click();
   }
 

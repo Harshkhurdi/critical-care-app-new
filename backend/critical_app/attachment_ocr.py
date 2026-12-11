@@ -26,7 +26,7 @@ from critical_app.processing_metrics import measure
 
 PREVIOUS_OCR_RECOVERY_VERSION = "attachment-pdf-ocr-1"
 OCR_RECOVERY_VERSION = "attachment-pdf-ocr-2"
-LEGACY_LAYOUTS = {"official-layout-8", "official-layout-9", "official-layout-10", "official-layout-11"}
+LEGACY_LAYOUTS = {"official-layout-8", "official-layout-9", "official-layout-10", "official-layout-11", "official-layout-12", "official-layout-13", "official-layout-14", "official-layout-15", "official-layout-16", "official-layout-17"}
 READ_PAGE_STATUSES = {"blank", "native_text", "ocr", "previous_ocr"}
 PAGE_TEXT_LIMIT = 16_000
 MAX_RENDER_PIXELS = 4_000_000
@@ -325,6 +325,33 @@ def recovered_findings(previous, records, *, needs_ocr):
     return findings
 
 
+def is_confirmed_blank_unread(record):
+    """Return True when a page checkpoint forensically confirms a near-blank scan with zero recoverable content."""
+    if not isinstance(record, Mapping):
+        return False
+    if record.get("status") != "unread" or record.get("reason") != "near_blank_scan_no_readable_text":
+        return False
+    dark = record.get("interior_dark_fraction")
+    return (
+        (record.get("native_characters") or 0) == 0
+        and (record.get("extracted_characters") or 0) == 0
+        and isinstance(dark, (int, float))
+        and dark < NEAR_BLANK_INK_FRACTION
+    )
+
+
+def confirmed_blank_pages_only(records, *, page_count, page_limit=MAX_PAGES):
+    """Return confirmed blank scan page numbers only if no deferred or genuinely unread pages remain."""
+    if page_count > page_limit or not records:
+        return []
+    if any(record.get("status") == "deferred" for record in records):
+        return []
+    unread = [record for record in records if record.get("status") == "unread"]
+    if not unread or not all(is_confirmed_blank_unread(record) for record in unread):
+        return []
+    return sorted(int(record["page_number"]) for record in unread)
+
+
 def recover_attachment_pdf(
     blob: bytes,
     *,
@@ -378,11 +405,26 @@ def recover_attachment_pdf(
 
     complete = all(record["status"] != "deferred" for record in records)
     needs_ocr = page_count > MAX_PAGES or any(record["status"] in {"unread", "deferred"} for record in records)
+    confirmed_blank_pages = confirmed_blank_pages_only(records, page_count=page_count, page_limit=MAX_PAGES)
+    omitted_pages = max(0, page_count - len(records))
     return {
         "findings": recovered_findings(previous, records, needs_ocr=needs_ocr),
         "pages": records, "complete": complete, "needs_ocr": needs_ocr,
+        "confirmed_blank_pages": confirmed_blank_pages,
+        "only_confirmed_blank_unread": bool(confirmed_blank_pages),
         "page_count": page_count, "page_limit": MAX_PAGES,
         "embedded_files": embedded_files, "repaired_pdf": repaired,
         "available_ocr_languages": list(languages),
         "pages_ocr_attempted": attempted,
+        "document_coverage": {
+            "parser_version": OCR_RECOVERY_VERSION,
+            "kind": "pdf",
+            "total_pages": page_count,
+            "pages_inspected": len(records),
+            "omitted_pages": omitted_pages,
+            "complete": complete and omitted_pages == 0 and (not needs_ocr or bool(confirmed_blank_pages)),
+            "resumable": not complete,
+            "limits": {"max_pages": MAX_PAGES, "ocr_budget": ocr_budget},
+            "limits_reached": {"pages": omitted_pages > 0, "ocr_budget": not complete},
+        },
     }

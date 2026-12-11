@@ -6,6 +6,16 @@ On 1 December 2026 the production worker completed the scoped run `63e4a6fc-9086
 
 The live 82-entry coverage matrix shows 23 implemented connectors, nine of which passed their latest reviewed scope and 14 of which are partial. The latest broader scope completed 77 of 104 GeM pages and left nine connectors with incomplete latest runs, including GeM and eight CPPP or state sources. The five previously partial institutional sources remain scoped. The manual-only, shared publication, permission-required, temporarily unavailable and user-disabled counts are 32, 16, nine, one and one respectively. [Individual official routes and limitations](phase8-source-capability.md)
 
+### 1 December 2026 (~13:00–13:20 IST) live reachability and GeM transport check
+
+Read-only, robots-compliant live reachability probes on 1 December 2026 (~13:00 IST) recorded:
+
+- **`hptenders.gov.in` (`hp-etenders` / GMC Chamba)**: `/robots.txt` returned HTTP 404; `/nicgep/app` (and organisation routes) redirected (HTTP 302) to `/Announcement.html` (HTTP 200) displaying *"Portal Under Maintenance / SERVICE TEMPORARILY UNAVAILABLE"*.
+- **`uktenders.gov.in` (`uttarakhand-etenders`)**: `/robots.txt` returned HTTP 404; both `/nicgep/app` and `/nicgep/app?page=FrontEndTendersByOrganisation&service=page` redirected (HTTP 302) to `/Announcement.html` (HTTP 200) with the same maintenance notice.
+- **`chdpr.gov.in` (`gmsh-sector16`)**: `/robots.txt` returned HTTP 500 Internal Server Error via macOS `curl` (HTML body `404 Page Not Found`); Python `httpx`/`urllib` hit `SSL: CERTIFICATE_VERIFY_FAILED` on HTTPS and `ConnectTimeout` on HTTP.
+- **`aiimsbilaspur.edu.in`**, **`aiimsrishikesh.edu.in`**, and **`www.lifecarehll.com/tender`**: all configured routes (`/index.php/procurement/tender/gem`, `/a1_1/?page_id=2525`, and `www.lifecarehll.com/tender`) returned **HTTP 200** (Bilaspur `/robots.txt` HTTP 404; Rishikesh `/robots.txt` HTTP 200 `Allow: /`; HLL `/robots.txt` HTTP 200 `/tender` allowed).
+- **`bidplus.gem.gov.in` (`gem`)**: starting 30 November ~17:35 IST, the F5 BIG-IP / nginx edge intermittently closed ~25–35% of dynamic endpoint connections immediately after TLS 1.2 handshake with 0 response bytes (`http.client.RemoteDisconnected`), while `/robots.txt` succeeded 365/365 and permits `User-agent: *`. Adding bounded `RemoteDisconnected`-only retry (`0.3s, 0.6s, 1.0s, 1.5s`) for idempotent GETs and read-only GeM search/corrigendum POSTs in `public_http.py` and `gem.py` restored reliable live checks across `gem_status` (`8315522`, `8332767`, `8252580`, and 10 refreshed active bids) and `gem_cancellation` (`7610104`) during the 13:12–13:20 IST validation batch.
+
 Checked 23–26 November 2026 (India Standard Time). This record covers endpoint access and page structure. Coverage describes the observed pages and search forms.
 
 ## Phase 6 source verification

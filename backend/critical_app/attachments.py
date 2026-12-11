@@ -26,11 +26,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from critical_app.adapters.public_http import check_robots, has_captcha, public_get
 from critical_app.adapters.types import FetchError
 from critical_app.attachment_access import docx_findings, reviewed_buyer_file
-from critical_app.attachment_ocr import OCR_RECOVERY_VERSION, PREVIOUS_OCR_RECOVERY_VERSION, recover_attachment_pdf
+from critical_app.attachment_ocr import (
+    OCR_RECOVERY_VERSION, PREVIOUS_OCR_RECOVERY_VERSION, UNREAD_PAGE_NOTE, recover_attachment_pdf,
+)
 from critical_app.auto_verify_evidence import legal_attachment_reference
+from critical_app.auto_verify_sources import ALLOWED_CONTENT_TYPES, validate_document_magic
 from critical_app.database import database_engine
 from critical_app.document_extract import (
-    MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_ROWS, PARSER_VERSION, PDF_EXTRACTION_LOCK, extract_document, item_suggestion,
+    MAX_COLUMNS, MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_ROWS, MAX_SHEET_ITEMS, OLE2_MAGIC, PARSER_VERSION,
+    PDF_EXTRACTION_LOCK, doc_findings, extract_document, item_suggestion,
 )
 from critical_app.documents import document_path, document_space_available, keep_original, read_protected_original
 from critical_app.hll_hp_delivery import HLL_HP_ATC, HLL_HP_ATC_URL, HLL_HP_ORIGINAL
@@ -46,7 +50,12 @@ RETRY_LIMIT = 3
 BOQ_RECOVERY_VERSION = "boq-variants-2"
 ACCESS_RECOVERY_VERSION = "buyer-file-formats-1"
 WORD_RECOVERY_VERSION = "buyer-word-body-2"
+LEGACY_DOC_RECOVERY_VERSION = "buyer-legacy-doc-1"
 HLL_ATC_RECOVERY_VERSION = "hll-atc-link-1"
+BLANK_PAGE_DISPOSITION_VERSION = "attachment-pdf-blank-disposition-1"
+SHEET_RECOVERY_VERSION = f"attachment-sheet-1:{PARSER_VERSION}"
+TEXT_LIMIT_RECOVERY_VERSION = f"text-limit-1:{PARSER_VERSION}"
+SPREADSHEET_KINDS = {"csv", "xls", "xlsx"}
 INVENTORY_BATCH = 25
 MARKETPLACE = "mkp.gem.gov.in"
 FULFILMENT = "fulfilment.gem.gov.in"
@@ -62,6 +71,11 @@ SPEC_PDF = re.compile(
     rf"{UPLOAD_DATE}/{FILE_NAME}\.pdf", re.I,
 )
 CORRIGENDUM = re.compile(r"/bidding/(?:buyer|bid)/showcorrigendumpdf/[1-9][0-9]{0,17}/[1-9][0-9]{0,17}")
+LEGACY_DOC_DOWNLOAD = re.compile(
+    r"fileDownloadPath=SLA_UPLOAD_PATH/20[0-9]{2}/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/"
+    r"(GEM_[0-9]{4}_B_[1-9][0-9]{0,17})/(?:CLM[0-9]{4}|CL10360)/"
+    r"[A-Za-z0-9_-][A-Za-z0-9._@-]{0,228}\.doc"
+)
 ACCESS_CODES = {"ACCESS_DENIED", "AUTH_REQUIRED", "CAPTCHA_REQUIRED", "ROBOTS_DISALLOWED"}
 REGION_TEXT = re.compile(r"himachal|uttarakhand|garhwal|rishikesh|bilaspur|shimla|dehradun|haldwani", re.I)
 PROCUREMENT_TEXT = re.compile(r"\b(?:icu|critical care|emergency|radiology|medical|hospital)\b", re.I)
@@ -103,6 +117,17 @@ def audited_url(value):
     return None
 
 
+def reviewed_buyer_attachment(value):
+    reviewed = reviewed_buyer_file(value)
+    if reviewed:
+        return reviewed
+    url = urlsplit(value)
+    if (url.scheme, url.netloc, url.path) != ("https", FULFILMENT, "/contract/slafds") or url.fragment:
+        return None
+    match = LEGACY_DOC_DOWNLOAD.fullmatch(url.query)
+    return (match[1].replace("_", "/"), "doc") if match else None
+
+
 def attachment_route(value):
     url = urlsplit(value)
     if url.netloc == MARKETPLACE:
@@ -114,7 +139,7 @@ def attachment_route(value):
                 return Route(role, kind, "public_robots_required", "Public Marketplace file linked in an official original.")
         return Route("marketplace_document", "unknown", "manual", "This Marketplace path needs an access and format review.")
     if url.netloc == FULFILMENT:
-        reviewed = reviewed_buyer_file(value)
+        reviewed = reviewed_buyer_attachment(value)
         if reviewed:
             return Route("buyer_terms", reviewed[1], "public_robots_required",
                          "Public buyer terms with the exact parent bid in the reviewed download path.")
@@ -198,7 +223,7 @@ def scan_additional_inventory(conn):
     conn.execute(text("SELECT pg_advisory_xact_lock(712054308)"))
     rows = conn.execute(text(INVENTORY_PARENTS + """
         AND d.provenance='official_retrieval' AND t.review_state<>'excluded'
-        AND t.source_key<>'aiims-jammu' AND d.source_url IS NOT NULL
+        AND d.source_url IS NOT NULL
         AND NOT EXISTS (SELECT FROM attachment_inventory_checkpoints c WHERE c.parent_document_id=d.id)
         ORDER BY needs_evidence DESC, t.deadline NULLS LAST, d.id
         LIMIT :limit
@@ -238,7 +263,7 @@ def save_inventory(conn, inventory, parents, *, legacy):
         eligible = route.access == "public_robots_required"
         weights = [(parent, page, priority_for(parent, route.role, now)) for digest, page in pages
                    for parent in parents[digest]]
-        reviewed = reviewed_buyer_file(url) if host == FULFILMENT else None
+        reviewed = reviewed_buyer_attachment(url) if host == FULFILMENT else None
         path_reference = reviewed[0] if reviewed else None
         eligible = eligible and any(
             parent["review_state"] != "excluded" and parent["provenance"] == "official_retrieval"
@@ -306,6 +331,17 @@ SUMMARY = """
         count(*) FILTER (WHERE last_error='CAPTCHA_REQUIRED') AS captcha,
         count(*) FILTER (WHERE state='blocked') AS blocked,
         count(*) FILTER (WHERE state='manual') AS manual,
+        count(*) FILTER (WHERE state='manual' AND digest IS NOT NULL
+            AND extraction_state IS DISTINCT FROM 'ocr_required'
+            AND retrieval_state IS DISTINCT FROM 'official_alternative'
+            AND coalesce(detail,'') NOT LIKE '%matching official parent%'
+            AND coalesce(detail,'') NOT LIKE '%incomplete or conflicting%') AS informational_dispositions,
+        count(*) FILTER (WHERE state IN ('failed','blocked')
+            OR (state='manual' AND NOT (digest IS NOT NULL
+                AND extraction_state IS DISTINCT FROM 'ocr_required'
+                AND retrieval_state IS DISTINCT FROM 'official_alternative'
+                AND coalesce(detail,'') NOT LIKE '%matching official parent%'
+                AND coalesce(detail,'') NOT LIKE '%incomplete or conflicting%'))) AS actionable_review,
         count(*) FILTER (WHERE retrieval_state='failed') AS failed_retrievals,
         count(*) FILTER (WHERE state='pending' OR retry_at<=clock_timestamp()) AS eligible
     FROM attachment_inspections
@@ -351,7 +387,7 @@ def attachment_result(row):
         reason, action = "extraction_failure", "Inspect the retained original or supply a readable official copy."
     elif row["state"] == "manual":
         if not row["digest"]:
-            if row["kind"] == "doc":
+            if row["kind"] in {"doc", "odt", "zip", "jpg", "jpeg", "png"} or data.get("last_error") == "UNSUPPORTED_FORMAT":
                 reason, action = "unsupported_document_format", "Open the official file manually and import a readable copy with its source URL."
             elif row["role"] == "corrigendum":
                 reason, action = "official_access_restricted", "Use the institution’s official publication of the corrigendum and compare its hash."
@@ -359,6 +395,9 @@ def attachment_result(row):
                 reason, action = "official_route_unverified", "Review the publisher’s file route and match it to the original notice."
         elif row["extraction_state"] == "ocr_required":
             reason, action = "unread_document_pages", "Inspect the saved page results and obtain clearer official pages where needed."
+        elif row["outcome"] == "blank_page_confirmed":
+            reason = "blank_page_confirmed"
+            action = "Confirmed blank or near-blank scan page(s) with no recoverable content; original page and checksum remain preserved."
         elif "matching official parent" in (row["detail"] or ""):
             reason, action = "uncertain_document_match", "Compare the exact tender ID and parent reference."
         elif row["retrieval_state"] == "official_alternative":
@@ -369,7 +408,12 @@ def attachment_result(row):
             reason, action = "supporting_terms_need_context", "Compare these terms with the official purchased lines, consignee schedule or amendments."
         else:
             reason, action = "missing_purchased_item_evidence", "Check whether the document contains qualifying purchased equipment or ancillary items."
-    data.update(review_reason=reason, next_review_action=action)
+    disposition = None
+    if reason in {"supporting_terms_need_context", "missing_purchased_item_evidence", "blank_page_confirmed"}:
+        disposition = "informational"
+    elif reason is not None:
+        disposition = "actionable"
+    data.update(review_reason=reason, next_review_action=action, review_disposition=disposition)
     return data
 
 
@@ -379,12 +423,60 @@ def queue_supported_recovery(conn):
         UPDATE attachment_inspections SET state='queued',recovery_method=:ocr,updated_at=clock_timestamp()
         WHERE state='manual' AND digest IS NOT NULL AND kind='pdf' AND extraction_state='ocr_required'
           AND recovery_method IS DISTINCT FROM :ocr
-    """), {"ocr": OCR_RECOVERY_VERSION}).rowcount
+          AND recovery_method IS DISTINCT FROM :blank_method
+    """), {"ocr": OCR_RECOVERY_VERSION, "blank_method": BLANK_PAGE_DISPOSITION_VERSION}).rowcount
+    queued += conn.execute(text("""
+        UPDATE attachment_inspections a SET state='queued',recovery_method=:blank_method,updated_at=clock_timestamp()
+        WHERE a.state='manual' AND a.digest IS NOT NULL AND a.kind='pdf' AND a.extraction_state='ocr_required'
+          AND a.recovery_method=:ocr
+          AND EXISTS (
+              SELECT FROM attachment_page_checkpoints c
+              WHERE c.digest=a.digest AND c.parser_version=:ocr
+                AND c.checkpoint->>'status'='unread'
+                AND c.checkpoint->>'reason'='near_blank_scan_no_readable_text'
+          )
+    """), {"blank_method": BLANK_PAGE_DISPOSITION_VERSION, "ocr": OCR_RECOVERY_VERSION}).rowcount
     queued += conn.execute(text("""
         UPDATE attachment_inspections SET state='queued',recovery_method=:word,updated_at=clock_timestamp()
         WHERE state='failed' AND last_error='DOCUMENT_PARSE_ERROR' AND kind='docx' AND digest IS NOT NULL
           AND recovery_method=:previous
     """), {"word": WORD_RECOVERY_VERSION, "previous": ACCESS_RECOVERY_VERSION}).rowcount
+    queued += conn.execute(text("""
+        UPDATE attachment_inspections a SET state='queued',recovery_method=:sheet,updated_at=clock_timestamp()
+        FROM document_files f
+        WHERE a.digest=f.digest AND a.state='manual' AND a.kind IN ('csv','xls','xlsx')
+          AND a.recovery_method IS DISTINCT FROM :sheet
+          AND (
+              f.findings #>> '{sheet_coverage,resumable}'='true'
+              OR (
+                  NOT (f.findings ? 'sheet_coverage')
+                  AND jsonb_typeof(f.findings->'notes')='array'
+                  AND EXISTS (
+                      SELECT FROM jsonb_array_elements_text(f.findings->'notes') AS note(value)
+                      WHERE note.value LIKE 'Review was capped at % worksheets.'
+                         OR note.value LIKE 'Review was capped at % rows.'
+                  )
+              )
+          )
+    """), {"sheet": SHEET_RECOVERY_VERSION}).rowcount
+    queued += conn.execute(text("""
+        UPDATE attachment_inspections a SET state='queued',recovery_method=:method,updated_at=clock_timestamp()
+        FROM document_files f
+        WHERE a.digest=f.digest AND a.state='manual' AND a.kind IN ('pdf','docx')
+          AND a.recovery_method IS DISTINCT FROM :method
+          AND (
+              f.findings #>> '{document_coverage,resumable}'='true'
+              OR (
+                  f.findings->>'parser_version' IS DISTINCT FROM :parser
+                  AND jsonb_typeof(f.findings->'notes')='array'
+                  AND EXISTS (
+                      SELECT FROM jsonb_array_elements_text(f.findings->'notes') AS note(value)
+                      WHERE note.value LIKE 'Text review was capped%'
+                         OR note.value LIKE 'Review was capped at % pages.'
+                  )
+              )
+          )
+    """), {"method": TEXT_LIMIT_RECOVERY_VERSION, "parser": PARSER_VERSION}).rowcount
     queued += conn.execute(text("""
         UPDATE attachment_inspections a SET state='queued',recovery_method=:method,updated_at=clock_timestamp()
         WHERE a.state='manual' AND a.url=:url AND a.digest=:digest AND a.retrieval_state='downloaded'
@@ -418,18 +510,19 @@ def queue_supported_recovery(conn):
                 WHERE id=:id
             """), {"id": row["id"], "method": BOQ_RECOVERY_VERSION}).rowcount
             continue
-        matched = reviewed_buyer_file(row["url"])
+        matched = reviewed_buyer_attachment(row["url"])
         if not matched:
             continue
+        method = LEGACY_DOC_RECOVERY_VERSION if matched[1] == "doc" else ACCESS_RECOVERY_VERSION
         queued += conn.execute(text("""
             UPDATE attachment_inspections a SET state='queued',recovery_method=:method,kind=:kind,
                 access_requirement='public_robots_required',updated_at=clock_timestamp()
             WHERE id=:id AND EXISTS (
                 SELECT FROM attachment_parents p JOIN tender_documents d ON d.id=p.parent_document_id
                 JOIN tenders t ON t.id=d.tender_id WHERE p.attachment_id=a.id
-                  AND d.provenance='official_retrieval' AND t.review_state<>'excluded' AND t.source_key<>'aiims-jammu'
+                  AND d.provenance='official_retrieval' AND t.review_state<>'excluded'
                   AND upper(coalesce(t.verified_reference,t.official_id))=:reference)
-        """), {"id": row["id"], "method": ACCESS_RECOVERY_VERSION, "reference": matched[0], "kind": matched[1]}).rowcount
+        """), {"id": row["id"], "method": method, "reference": matched[0], "kind": matched[1]}).rowcount
     return queued
 
 
@@ -480,17 +573,19 @@ def resolve_exact_attachment_duplicates(conn):
             JOIN tender_documents original ON original.id=p.parent_document_id
             JOIN tenders t ON t.id=original.tender_id
             WHERE a.state IN ('manual','processed') AND a.extraction_state='extracted'
-              AND a.duplicate_of IS NULL AND a.digest IS NOT NULL AND a.role='product_specification'
+              AND a.duplicate_of IS NULL AND a.digest IS NOT NULL
+              AND a.role IN ('product_specification','buyer_terms','boq_document')
               AND (a.outcome IS NULL OR a.outcome NOT IN ('previously_processed_duplicate','confirmed_unrelated'))
             GROUP BY a.id
-            HAVING bool_and(original.provenance='official_retrieval' AND t.source_key<>'aiims-jammu'
+            HAVING bool_and(original.provenance='official_retrieval'
                 AND t.review_state<>'excluded' AND EXISTS (
                     SELECT FROM tender_documents f WHERE f.tender_id=t.id AND f.digest=a.digest
                       AND f.source_url=a.url AND f.provenance='official_retrieval'))
         ), ranked AS (
             SELECT *,first_value(id) OVER group_order AS primary_id
-            FROM parents WINDOW group_order AS (PARTITION BY digest,role,kind,scope
-                ORDER BY (state='processed') DESC,priority DESC,id)
+            FROM parents WINDOW group_order AS (PARTITION BY digest,kind,scope
+                ORDER BY (state='processed') DESC,(role='boq_document') DESC,
+                    (role='product_specification') DESC,priority DESC,id)
         )
         SELECT id,digest,primary_id FROM ranked WHERE state='manual' AND id<>primary_id ORDER BY digest,id
     """)).mappings()
@@ -585,6 +680,14 @@ def attachment_detail(attachment_id: str):
             ORDER BY page_number,(parser_version=:version) DESC
         """), {"digest": row["digest"], "version": OCR_RECOVERY_VERSION,
                 "previous": PREVIOUS_OCR_RECOVERY_VERSION}).mappings()]
+        data["sheet_recovery"] = [dict(item) for item in conn.execute(text("""
+            SELECT page_number AS sheet_index,checkpoint->>'sheet_name' AS sheet_name,
+                   checkpoint->>'status' AS status,(checkpoint->>'rows_inspected')::int AS rows_inspected,
+                   (checkpoint->>'last_row')::int AS last_row,(checkpoint->>'items_found')::int AS items_found,
+                   coalesce((checkpoint->>'columns_truncated')::boolean,false) AS columns_truncated
+            FROM attachment_page_checkpoints WHERE digest=:digest AND parser_version=:sheet_version
+            ORDER BY page_number
+        """), {"digest": row["digest"], "sheet_version": SHEET_RECOVERY_VERSION}).mappings()]
         data["review_decisions"] = [dict(item) for item in conn.execute(text("""
             SELECT action,note,reviewed_at FROM attachment_review_decisions WHERE attachment_id=:id
             ORDER BY id DESC LIMIT 10
@@ -741,20 +844,22 @@ def retrieve_attachment(url):
     route = attachment_route(url) if audited_url(url) == url else None
     if not route or route.access != "public_robots_required":
         raise FetchError("UNSUPPORTED_ROUTE", "The official document needs manual access review.")
+    kind = (route.kind or "").lower()
+    allowed = ALLOWED_CONTENT_TYPES.get(kind)
+    if not allowed:
+        raise FetchError(
+            "UNSUPPORTED_FORMAT",
+            f"The official attachment format '{kind or 'unknown'}' is not supported for automated retrieval.",
+        )
     if not document_space_available(MAX_DOCUMENT_BYTES):
         raise FetchError("LOW_DISK_SPACE", "Local disk space is below the protected-document threshold.")
     check_robots(url, f"https://{urlsplit(url).netloc}/robots.txt")
-    allowed = {"pdf": {"application/pdf"},
-               "docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/zip"},
-               "csv": {"text/csv", "application/csv", "text/plain", "application/vnd.ms-excel"}}[route.kind]
     body = public_get(url, content_type=allowed | {"application/octet-stream"}, limit=MAX_DOCUMENT_BYTES)
-    if body.lstrip().startswith(b"<"):
+    if kind not in {"html", "htm"} and body.lstrip().startswith(b"<"):
         if has_captcha(body[:2_000_000].decode("utf-8", errors="replace")):
             raise FetchError("CAPTCHA_REQUIRED", "The source explicitly requested a CAPTCHA.")
         raise FetchError("UNEXPECTED_RESPONSE", "The official link returned web markup instead of a document.")
-    signatures = {"pdf": b"%PDF-", "docx": b"PK\x03\x04"}
-    if (not body or (route.kind in signatures and not body.startswith(signatures[route.kind]))
-            or (route.kind == "csv" and b"\x00" in body)):
+    if not validate_document_magic(kind, body):
         raise FetchError("UNEXPECTED_RESPONSE", "The document header did not match its reviewed type.")
     return body
 
@@ -773,7 +878,7 @@ def fail_attachment(conn, claim, error, *, retrieval=False):
     if code in ACCESS_CODES:
         state = "blocked"
         outcome = "requires_captcha_assistance" if code == "CAPTCHA_REQUIRED" else "access_prohibited"
-    elif code in {"UNSUPPORTED_ROUTE", "REDIRECT_DISALLOWED", "ROBOTS_UNVERIFIED", "TLS_VERIFICATION_FAILED"}:
+    elif code in {"UNSUPPORTED_ROUTE", "UNSUPPORTED_FORMAT", "REDIRECT_DISALLOWED", "ROBOTS_UNVERIFIED", "TLS_VERIFICATION_FAILED"}:
         state, outcome = "manual", "requires_manual_review"
     else:
         state, outcome = "failed", "temporarily_unavailable" if retrieval else "parsing_failed"
@@ -819,23 +924,69 @@ def checkpoint_download(claim, body, started):
         return digest
 
 
-def extract_linked_document(body, claim):
+def extract_linked_document(body, claim, *, checkpoints=None, save_checkpoint=None):
     if claim.get("kind") == "docx":
         return docx_findings(body)
+    if claim.get("kind") == "doc":
+        return doc_findings(body)
     if claim["role"] != "boq_line_items":
-        return extract_document(body, claim["kind"], allow_ocr=document_space_available())
+        return extract_document(
+            body,
+            claim["kind"],
+            allow_ocr=document_space_available(),
+            checkpoints=checkpoints,
+            save_checkpoint=save_checkpoint,
+        )
+    saved = (checkpoints or {}).get(1)
+    resuming_partial = bool(saved and saved.get("status") == "partial" and saved.get("sheet_name") == "CSV")
+    if saved and saved.get("status") == "complete" and saved.get("sheet_name") == "CSV":
+        items = list(saved.get("items", []))
+        items_capped = len(items) > MAX_SHEET_ITEMS
+        notes = list(saved.get("notes", []))
+        if items_capped and "Review was capped at 100 qualifying purchase lines." not in notes:
+            notes.append("Review was capped at 100 qualifying purchase lines.")
+        return {
+            "items": items[:MAX_SHEET_ITEMS], "fields": {}, "field_excerpts": {}, "destinations": [],
+            "notes": notes, "parser_version": PARSER_VERSION, "layout": "gem_boq_line_items",
+            "sheet_coverage": {
+                "parser_version": PARSER_VERSION, "total_sheets": 1,
+                "inspected_sheet_count": 1, "completed_sheet_count": 1,
+                "sheets_inspected": [{
+                    "sheet_index": 1, "sheet_name": "CSV", "status": "complete",
+                    "rows_inspected": saved.get("rows_inspected", 0), "last_row": saved.get("last_row", 0),
+                    "columns_inspected": saved.get("columns_inspected", 0),
+                    "declared_columns": saved.get("declared_columns"), "columns_truncated": False,
+                    "items_found": len(items),
+                }],
+                "omitted_sheets": [], "complete": not items_capped, "resumable": False,
+                "made_progress": False,
+                "limits": {"max_worksheets": 1, "max_rows": MAX_ROWS, "max_columns": MAX_COLUMNS, "max_items": MAX_SHEET_ITEMS},
+                "limits_reached": {"worksheets": False, "rows": False, "columns": False, "items": items_capped},
+                "next_cursor": None,
+            },
+        }
     rows = csv.reader(StringIO(body.decode("utf-8-sig")), strict=True)
     header = next(rows)
     normal_headers = [cell.strip().casefold() for cell in header]
     if len(normal_headers) != len(set(normal_headers)) or not {"item title", "item quantity"} <= set(normal_headers):
         raise ValueError("The official BOQ did not contain its item and quantity columns.")
     by_name = {name: index for index, name in enumerate(normal_headers)}
-    items = []
+    prior_last_row = int(saved.get("last_row", 1)) if resuming_partial else 1
+    skip_data_rows = max(0, prior_last_row - 1)
+    items = list(saved.get("items", [])) if resuming_partial else []
+    seen = {(item["location"], item["description"], item["category"]) for item in items}
     notes = []
-    for number, row in enumerate(islice(rows, MAX_ROWS + 1), 2):
-        if number > MAX_ROWS + 1:
+    last_row = prior_last_row
+    row_limit_reached = False
+    made_progress = False
+    for offset, row in enumerate(islice(rows, skip_data_rows, skip_data_rows + MAX_ROWS + 1), 1):
+        number = prior_last_row + offset
+        if offset > MAX_ROWS:
             notes.append(f"Review was capped at {MAX_ROWS} rows.")
+            row_limit_reached = True
             break
+        last_row = number
+        made_progress = True
         if not any(cell.strip() for cell in row):
             continue
         if len(row) != len(header):
@@ -851,18 +1002,52 @@ def extract_linked_document(body, claim):
             index = by_name.get(label)
             if index is not None and row[index].strip():
                 item[key] = row[index].strip()[:80]
-        items.append(item)
-        if len(items) > 100:
+        key = (item["location"], item["description"], item["category"])
+        if key not in seen:
+            seen.add(key)
+            items.append(item)
+        if len(items) > MAX_SHEET_ITEMS:
             notes.append("Review was capped at 100 qualifying purchase lines.")
             break
-    return {"items": items[:100], "fields": {}, "field_excerpts": {}, "destinations": [],
-            "notes": notes, "parser_version": PARSER_VERSION, "layout": "gem_boq_line_items"}
+    items_capped = len(items) > MAX_SHEET_ITEMS
+    status = "partial" if row_limit_reached else "complete"
+    checkpoint_record = {
+        "sheet_index": 1, "sheet_name": "CSV", "status": status,
+        "rows_inspected": last_row, "last_row": last_row,
+        "columns_inspected": len(header), "declared_columns": len(header),
+        "columns_truncated": False, "items": items[: MAX_SHEET_ITEMS + 1],
+        "items_found": len(items), "notes": notes,
+    }
+    if save_checkpoint is not None:
+        save_checkpoint(checkpoint_record)
+    next_cursor = {"sheet_index": 1, "sheet_name": "CSV", "row": last_row + 1} if row_limit_reached else None
+    return {
+        "items": items[:MAX_SHEET_ITEMS], "fields": {}, "field_excerpts": {}, "destinations": [],
+        "notes": notes, "parser_version": PARSER_VERSION, "layout": "gem_boq_line_items",
+        "sheet_coverage": {
+            "parser_version": PARSER_VERSION, "total_sheets": 1,
+            "inspected_sheet_count": 1, "completed_sheet_count": 1 if status == "complete" else 0,
+            "sheets_inspected": [{
+                "sheet_index": 1, "sheet_name": "CSV", "status": status,
+                "rows_inspected": last_row, "last_row": last_row,
+                "columns_inspected": len(header), "declared_columns": len(header),
+                "columns_truncated": False, "items_found": len(items),
+            }],
+            "omitted_sheets": [{"sheet_index": 1, "sheet_name": "CSV"}] if row_limit_reached else [],
+            "complete": (not row_limit_reached) and (not items_capped),
+            "resumable": row_limit_reached,
+            "made_progress": made_progress,
+            "limits": {"max_worksheets": 1, "max_rows": MAX_ROWS, "max_columns": MAX_COLUMNS, "max_items": MAX_SHEET_ITEMS},
+            "limits_reached": {"worksheets": False, "rows": row_limit_reached, "columns": False, "items": items_capped},
+            "next_cursor": next_cursor,
+        },
+    }
 
 
 def matching_parents(conn, claim, findings):
     fields = findings.get("fields", {})
     extracted_reference = fields.get("bid_reference", {}).get("value", "").upper()
-    reviewed = reviewed_buyer_file(claim["url"]) if claim["host"] == FULFILMENT else None
+    reviewed = reviewed_buyer_attachment(claim["url"]) if claim["host"] == FULFILMENT else None
     path_reference = reviewed[0] if reviewed else None
     amendment = findings.get("amendment", {})
     if amendment.get("conflicting_reference"):
@@ -875,7 +1060,7 @@ def matching_parents(conn, claim, findings):
         FROM attachment_parents p JOIN tender_documents d ON d.id=p.parent_document_id
         JOIN tenders t ON t.id=d.tender_id JOIN sources s ON s.key=t.source_key
         WHERE p.attachment_id=:id AND d.provenance='official_retrieval'
-          AND t.review_state<>'excluded' AND s.key<>'aiims-jammu'
+          AND t.review_state<>'excluded'
         GROUP BY t.id
         ORDER BY t.id,reference
     """), {**claim, "reviewed_parent_digest": HLL_HP_ORIGINAL if claim["url"] == HLL_HP_ATC_URL else None}).mappings().all()
@@ -954,11 +1139,25 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
             fail_attachment(conn, claim, error)
             return
         findings = without_package_binding(findings)
+        only_confirmed_blank = bool(recovery and recovery.get("only_confirmed_blank_unread"))
+        confirmed_blank_pages = list(recovery.get("confirmed_blank_pages") or []) if only_confirmed_blank else []
+        if only_confirmed_blank:
+            cleaned_notes = [note for note in findings.get("notes", []) if note != UNREAD_PAGE_NOTE]
+            page_list = ", ".join(str(page_num) for page_num in confirmed_blank_pages)
+            blank_note = (
+                f"Confirmed blank or near-blank scan page(s) with no recoverable content "
+                f"(page {page_list}); original bytes preserved."
+            )
+            if blank_note not in cleaned_notes:
+                cleaned_notes.append(blank_note)
+            findings = {**findings, "notes": cleaned_notes, "confirmed_blank_pages": confirmed_blank_pages}
         conn.execute(text("""
             UPDATE document_files SET findings=CAST(:findings AS jsonb) WHERE digest=:digest
               AND NOT (findings ? 'matched_purchase_specifications')
               AND (:recovered OR (:boq AND findings->>'layout' IS DISTINCT FROM 'gem_boq_line_items')
                    OR findings->>'parser_version' IS DISTINCT FROM :parser
+                   OR findings #>> '{sheet_coverage,resumable}'='true'
+                   OR findings #>> '{document_coverage,resumable}'='true'
                    OR EXISTS(SELECT FROM jsonb_array_elements_text(findings->'notes') AS note(value)
                              WHERE note.value LIKE 'OCR was paused%'))
         """), {"digest": digest, "parser": PARSER_VERSION, "findings": json.dumps(findings),
@@ -967,9 +1166,19 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
         notes = findings.get("notes", [])
         needs_ocr = any("very little extractable text" in note or note.startswith(("OCR failed", "OCR was paused")) for note in notes)
         if recovery is not None:
-            needs_ocr = recovery["needs_ocr"]
-        requires_review = any(note.startswith(("Conflicting values", "No readable notice", "Table geometry could not")) or
-                              "was capped" in note for note in notes)
+            needs_ocr = recovery["needs_ocr"] and not only_confirmed_blank
+        coverage = findings.get("sheet_coverage") or {}
+        doc_coverage = findings.get("document_coverage") or {}
+        requires_review = (
+            not coverage.get("complete", True)
+            or not doc_coverage.get("complete", True)
+            or any(
+                note.startswith(("Conflicting values", "No readable notice", "Table geometry could not"))
+                or "was capped" in note
+                or "may be unread" in note
+                for note in notes
+            )
+        )
         official_bytes = claim["retrieval_state"] == "downloaded" or conn.scalar(text("""
             SELECT EXISTS(SELECT FROM tender_documents WHERE digest=:digest AND source_url=:url
                 AND provenance='official_retrieval')
@@ -998,6 +1207,13 @@ def finish_extraction(claim, digest, findings, length, started, *, cached=False,
                 detail = "At least one page remains unread after bounded text and OCR processing."
             elif requires_review:
                 detail = "Extraction reported incomplete or conflicting information."
+            elif only_confirmed_blank:
+                outcome = "blank_page_confirmed"
+                page_list = ", ".join(str(page_num) for page_num in confirmed_blank_pages)
+                detail = (
+                    f"All readable pages were extracted; page {page_list} was confirmed blank "
+                    f"with no recoverable content."
+                )
             else:
                 detail = "The extraction did not establish a qualifying purchase line. Review the document in context."
         elif claim["duplicate"]:
@@ -1039,6 +1255,54 @@ def recover_protected_pdf(claim, body, findings):
     return recover_attachment_pdf(body, previous_findings=findings, checkpoints=checkpoints,
                                   previous_checkpoints=previous_checkpoints,
                                   save_checkpoint=save_page, allow_ocr=document_space_available())
+
+
+def recover_protected_spreadsheet(claim, digest, body):
+    checkpoints = {}
+    with database_engine().connect() as conn:
+        for sheet_index, checkpoint in conn.execute(text("""
+            SELECT page_number,checkpoint FROM attachment_page_checkpoints
+            WHERE digest=:digest AND parser_version=:version
+        """), {"digest": digest, "version": SHEET_RECOVERY_VERSION}):
+            checkpoints[sheet_index] = checkpoint
+
+    def save_sheet(checkpoint):
+        with database_engine().begin() as conn:
+            if not locked_claim(conn, claim):
+                raise ValueError("The attachment lease expired during spreadsheet recovery.")
+            conn.execute(text("""
+                INSERT INTO attachment_page_checkpoints(digest,parser_version,page_number,checkpoint)
+                VALUES(:digest,:version,:sheet,CAST(:values AS jsonb))
+                ON CONFLICT(digest,parser_version,page_number)
+                DO UPDATE SET checkpoint=EXCLUDED.checkpoint,measured_at=clock_timestamp()
+            """), {"digest": digest, "version": SHEET_RECOVERY_VERSION,
+                    "sheet": checkpoint["sheet_index"], "values": json.dumps(checkpoint)})
+
+    return extract_linked_document(body, claim, checkpoints=checkpoints, save_checkpoint=save_sheet)
+
+
+def recover_protected_pdf_window(claim, digest, body):
+    checkpoints = {}
+    with database_engine().connect() as conn:
+        for window_index, checkpoint in conn.execute(text("""
+            SELECT page_number,checkpoint FROM attachment_page_checkpoints
+            WHERE digest=:digest AND parser_version=:version
+        """), {"digest": digest, "version": TEXT_LIMIT_RECOVERY_VERSION}):
+            checkpoints[window_index] = checkpoint
+
+    def save_window(checkpoint):
+        with database_engine().begin() as conn:
+            if not locked_claim(conn, claim):
+                raise ValueError("The attachment lease expired during PDF continuation.")
+            conn.execute(text("""
+                INSERT INTO attachment_page_checkpoints(digest,parser_version,page_number,checkpoint)
+                VALUES(:digest,:version,:window,CAST(:values AS jsonb))
+                ON CONFLICT(digest,parser_version,page_number)
+                DO UPDATE SET checkpoint=EXCLUDED.checkpoint,measured_at=clock_timestamp()
+            """), {"digest": digest, "version": TEXT_LIMIT_RECOVERY_VERSION,
+                    "window": max(1, int(checkpoint.get("window_index", 1))), "values": json.dumps(checkpoint)})
+
+    return extract_linked_document(body, claim, checkpoints=checkpoints, save_checkpoint=save_window)
 
 
 def process_one_attachment():
@@ -1088,14 +1352,21 @@ def process_one_attachment():
     )
     if claim["role"] == "boq_line_items":
         cached = cached and findings.get("layout") == "gem_boq_line_items"
-    if claim.get("recovery_method") in {OCR_RECOVERY_VERSION, BOQ_RECOVERY_VERSION, ACCESS_RECOVERY_VERSION, WORD_RECOVERY_VERSION}:
+    if claim["kind"] in SPREADSHEET_KINDS and findings.get("sheet_coverage", {}).get("resumable"):
+        cached = False
+    if claim["kind"] == "pdf" and findings.get("document_coverage", {}).get("resumable"):
+        cached = False
+    if claim.get("recovery_method") in {
+        OCR_RECOVERY_VERSION, BLANK_PAGE_DISPOSITION_VERSION, BOQ_RECOVERY_VERSION, ACCESS_RECOVERY_VERSION,
+        WORD_RECOVERY_VERSION, LEGACY_DOC_RECOVERY_VERSION, SHEET_RECOVERY_VERSION, TEXT_LIMIT_RECOVERY_VERSION,
+    }:
         cached = False
     started = monotonic()
     error = None
     recovery = None
     if not cached:
         try:
-            if claim.get("recovery_method") == OCR_RECOVERY_VERSION:
+            if claim.get("recovery_method") in {OCR_RECOVERY_VERSION, BLANK_PAGE_DISPOSITION_VERSION}:
                 with measure_job("attachment", claim["id"], claim["host"], claim["attempts"]):
                     recovery = recover_protected_pdf(claim, body, findings)
                 if not recovery["complete"] and recovery["pages_ocr_attempted"] > 0:
@@ -1106,6 +1377,42 @@ def process_one_attachment():
                                 WHERE id=:id"""), claim)
                     return True
                 findings = recovery["findings"]
+            elif claim["kind"] in SPREADSHEET_KINDS:
+                findings = recover_protected_spreadsheet(claim, digest, body)
+                coverage = findings.get("sheet_coverage") or {}
+                if coverage.get("resumable") and coverage.get("made_progress"):
+                    with database_engine().begin() as conn:
+                        if locked_claim(conn, claim):
+                            conn.execute(text("""
+                                UPDATE document_files SET findings=CAST(:findings AS jsonb)
+                                WHERE digest=:digest AND NOT (findings ? 'matched_purchase_specifications')
+                            """), {"digest": digest, "findings": json.dumps(without_package_binding(findings))})
+                            conn.execute(text("""
+                                UPDATE attachment_inspections SET state='queued',lease_token=NULL,lease_until=NULL,
+                                    recovery_method=:method,
+                                    detail='Completed spreadsheet sections saved. Remaining sections are queued.',
+                                    updated_at=clock_timestamp()
+                                WHERE id=:id
+                            """), {**claim, "method": SHEET_RECOVERY_VERSION})
+                    return True
+            elif claim["kind"] == "pdf":
+                findings = recover_protected_pdf_window(claim, digest, body)
+                doc_cov = findings.get("document_coverage") or {}
+                if doc_cov.get("resumable") and doc_cov.get("made_progress"):
+                    with database_engine().begin() as conn:
+                        if locked_claim(conn, claim):
+                            conn.execute(text("""
+                                UPDATE document_files SET findings=CAST(:findings AS jsonb)
+                                WHERE digest=:digest AND NOT (findings ? 'matched_purchase_specifications')
+                            """), {"digest": digest, "findings": json.dumps(without_package_binding(findings))})
+                            conn.execute(text("""
+                                UPDATE attachment_inspections SET state='queued',lease_token=NULL,lease_until=NULL,
+                                    recovery_method=:method,
+                                    detail='Completed PDF page window saved. Remaining pages are queued.',
+                                    updated_at=clock_timestamp()
+                                WHERE id=:id
+                            """), {**claim, "method": TEXT_LIMIT_RECOVERY_VERSION})
+                    return True
             else:
                 findings = extract_linked_document(body, claim)
         except Exception as exc:

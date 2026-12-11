@@ -7,6 +7,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 from critical_app.adapters import ADAPTERS
+from critical_app.adapters.nic_organisations import ORGANISATIONS
 from critical_app.adapters.nic_portal import PORTALS, WEEK_SOURCES
 from critical_app.auto_verify_sources import AUTOMATIC_SOURCES, INSTITUTION_LISTINGS
 from critical_app.scans import listing_position
@@ -27,18 +28,20 @@ REQUIRED = {
         ("pgimer-chandigarh", "PGIMER Chandigarh"), ("gmch-sector32", "GMCH Sector 32"),
         ("gmsh-sector16", "GMSH Sector 16"), ("bfuhs", "BFUHS Faridkot"), ("gmc-patiala", "GMC Patiala"),
         ("gmc-amritsar", "GMC Amritsar"), ("ggsmch", "Guru Gobind Singh Medical College and Hospital"),
-        ("aims-mohali", "AIMS Mohali"), ("phsc", "Punjab Health Systems Corporation"),
+        ("aims-mohali", "AIMS Mohali"), ("pilbs-mohali", "Punjab Institute of Liver and Biliary Sciences, Mohali"),
+        ("phsc", "Punjab Health Systems Corporation"),
         ("punjab-dmer", "Punjab Medical Education and Research"), ("punjab-health", "Punjab Health and Family Welfare"),
         ("nhm-punjab", "NHM Punjab"), ("pgimer-satellites", "PGIMER satellite centres"),
         ("esic-punjab-chandigarh", "ESIC in Punjab and Chandigarh"),
         ("hbch-punjab", "Homi Bhabha Cancer Hospital and Research Centre"), ("tmc", "Tata Memorial Centre"),
-        ("aiims-bathinda", "AIIMS Bathinda"),
+        ("aiims-bathinda", "AIIMS Bathinda"), ("bbmb-nangal", "BBMB Hospital, Nangal"),
     ),
     "Himachal Pradesh": (
         ("hpmscl", "Himachal Pradesh Medical Services Corporation"), ("aiims-bilaspur", "AIIMS Bilaspur"),
         ("igmc-shimla", "IGMC Shimla"), ("rpgmc-tanda", "Dr. RPGMC Tanda"), ("slbsgmch-nerchowk", "SLBSGMCH Nerchowk"),
         ("gmc-nahan", "GMC Nahan"), ("gmc-chamba", "GMC Chamba"), ("gmc-hamirpur", "GMC Hamirpur"),
         ("aimss", "Atal Institute of Medical Super Specialities"), ("kamla-nehru", "Kamla Nehru State Hospital"),
+        ("esic-baddi", "ESIC Model Hospital, Baddi"),
         ("nhm-himachal", "NHM Himachal Pradesh"), ("himachal-health", "Himachal Pradesh Health Department"),
         ("himachal-medical-education", "Himachal Pradesh Medical Education"),
         ("himachal-district-hospitals", "Himachal Pradesh government district hospitals"),
@@ -46,6 +49,7 @@ REQUIRED = {
     "Haryana": (
         ("hmscl", "Haryana Medical Services Corporation"), ("pgims-rohtak", "PGIMS Rohtak"),
         ("uhsr-rohtak", "University of Health Sciences Rohtak"), ("aiims-nci-jhajjar", "AIIMS NCI Jhajjar"),
+        ("mamc-agroha", "Maharaja Agrasen Medical College, Agroha"),
         ("kcgmc-karnal", "KCGMC Karnal"), ("bps-gmc", "BPS Government Medical College"),
         ("shkm-gmc", "SHKM Government Medical College"), ("gmc-narnaul", "Government Medical College Narnaul"),
         ("esic-haryana", "ESIC in Haryana"),
@@ -58,7 +62,7 @@ REQUIRED = {
         ("uttarakhand-health", "Directorate of Medical Health and Family Welfare"),
         ("gmc-doon", "Government Doon Medical College"), ("gmc-haldwani", "GMC Haldwani"),
         ("gmc-srinagar-garhwal", "GMC Srinagar Garhwal"), ("gmc-almora", "Government Medical College Almora"),
-        ("hnbumu", "HNB Uttarakhand Medical Education University"),
+        ("hnbumu", "HNB Uttarakhand Medical Education University"), ("esic-rudrapur", "ESIC Hospital, Rudrapur"),
         ("uttarakhand-district-hospitals", "Uttarakhand government district hospitals"),
     ),
     "Jammu and Kashmir": (
@@ -74,11 +78,17 @@ CLASSIFICATIONS = (
     "automated_validated", "automated_partial", "manual_only", "shared_publication",
     "permission_required", "temporarily_unavailable", "no_relevant_route", "not_implemented", "user_disabled",
 )
+GEPNIC2X_PARTIAL_PORTALS: frozenset[str] = frozenset(("punjab-eproc", "uttarakhand-etenders"))
 
 
 def source_audits():
     audited = {}
-    for file_name in ("phase6_national_source_audit.json", "phase6_priority_source_audit.json", "phase7_source_audit.json"):
+    for file_name in (
+        "phase6_national_source_audit.json",
+        "phase6_priority_source_audit.json",
+        "phase7_source_audit.json",
+        "phase9_source_audit.json",
+    ):
         path = Path(__file__).with_name(file_name)
         if path.is_file():
             audited.update(json.loads(path.read_text(encoding="utf-8")))
@@ -153,15 +163,35 @@ def discovery_methods(key):
     if key in PORTALS:
         return (["Rolling tenders and corrigenda", "Closing Today"]
                 + (["Closing within seven days"] if key in WEEK_SOURCES else [])
-                + (["Public organisation listings"] if key in {"hp-etenders", "uttarakhand-etenders"} else []))
+                + (["Public organisation listings"] if key in ORGANISATIONS else []))
     if key == "gem":
         return ["Public keyword search", "Advanced category, BOQ, buyer and consignee searches"]
     if key == "gem-global":
         return ["Public Global Tender Enquiry ongoing list"]
     if key == "aiims-bilaspur":
         return ["Institutional GeM, CPPP and notice-inviting-quotation sections"]
+    if key == "aiims-jammu":
+        return ["AIIMS Jammu current tenders (/tenders-new/), all quotations (/all-quotations/), and open-tenders archive (/open-tenders/)"]
+    if key == "aiims-rishikesh":
+        return ["AIIMS Rishikesh New Tenders register (including Kichha Satellite Centre bids)"]
     if key == "hll":
-        return ["Current HLL tender register and regional equipment package details"]
+        return ["Current HLL tender register (dynamic pages 1–12) and regional equipment package/amendment details"]
+    if key == "hites":
+        return ["HITES public current tender JSON API (api.hllhites.com) and tenderFile official PDF attachments"]
+    if key == "icmr":
+        return ["ICMR public tender register (pages 1–6 plus date-aware dynamic follow-ups up to page 10)"]
+    if key == "gmc-patiala":
+        return ["GMC Patiala institutional tender table (full single-page register)"]
+    if key == "nhm-punjab":
+        return ["NHM Punjab Active and Closed institutional tender sections"]
+    if key == "aims-mohali":
+        return ["AIMS Mohali institutional tender table (/en/tenders/) and first-party PDFs"]
+    if key == "aimss":
+        return ["AIMSS Chamiana institutional tender cards (tender.php) and first-party PDFs"]
+    if key == "rpgmc-tanda":
+        return ["Dr. RPGMC Tanda institutional tender table (/tenders/) and first-party PDFs"]
+    if key == "skims":
+        return ["SKIMS Soura Imports, Purchase I, Purchase II, and SKIMS MC&H Bemina registers"]
     return ["Reviewed institutional listing"] if key in ADAPTERS else []
 
 
@@ -212,7 +242,7 @@ def read_source_requirements(conn):
         pages = by_source[key]
         checked = [page for page in pages if page["completed_at"]]
         pagination = any(listing_position(key, p["page_key"], p["url"])[1] > 0 for p in checked)
-        automation = ("excluded" if key == "aiims-jammu" else "implemented" if source and key in ADAPTERS else
+        automation = ("implemented" if source and key in ADAPTERS else
                       "manual_only" if source and source["status"] == "manual_only" else "unimplemented")
         methods = defaultdict(list)
         for page in checked:
@@ -226,8 +256,12 @@ def read_source_requirements(conn):
         elif shared:
             classification = "shared_publication"
         elif automation == "implemented":
+            gepnic2x_partial = key in GEPNIC2X_PARTIAL_PORTALS or any(
+                "GePNIC 2X" in (p["scope_limit"] or "") for p in checked
+            )
             classification = ("automated_validated" if any(p["observation_count"] for p in checked)
                               and not recent.get("remaining_pages") and classification != "automated_partial"
+                              and not gepnic2x_partial
                               else "automated_partial")
         elif automation == "manual_only" and classification == "not_implemented":
             classification = "manual_only"
@@ -252,7 +286,7 @@ def read_source_requirements(conn):
             "pagination_observed": pagination,
             "document_route": key in AUTOMATIC_SOURCES, "primary_source_originals_saved": key in document_checks,
             "corrigendum_route": key == "gem" or key in INSTITUTION_LISTINGS.values(),
-            "captcha_observed": key in {"hpmscl", "pgimer-chandigarh"} or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
+            "captcha_observed": key in {"hpmscl", "pgimer-chandigarh"} | GEPNIC2X_PARTIAL_PORTALS or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
             "last_successful_validation": narnaul["last_seen"] if shared else checked[0]["completed_at"] if checked else None,
             "limits": list(dict.fromkeys(([f"{narnaul['observations']} saved observations labeled Narnaul on the SHKM listing."] if shared else [])
                 + [p["scope_limit"] for p in checked[:8] if p["scope_limit"]]

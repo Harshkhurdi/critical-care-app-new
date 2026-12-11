@@ -214,7 +214,7 @@ def store_document_in_transaction(connection, tender_id, name, kind, source_url,
             "description": item["description"], "category": item["category"],
             "quantity": quantity if type(quantity) is int and 0 < quantity <= 2**31-1 else None,
             "evidence": f'{name} · {item["location"]}',
-            "url": f"http://127.0.0.1:8765/documents/{document_id}/download",
+            "url": f"http://127.0.0.1:8775/documents/{document_id}/download",
         })
     saved = connection.execute(text(DOCUMENT_SELECT + " WHERE d.id = :id"),
                                {"id": document_id}).mappings().one()

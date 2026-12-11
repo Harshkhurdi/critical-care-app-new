@@ -1,6 +1,6 @@
 # Phase 8 delivery geography
 
-The frozen register at 09:37 IST on 30 November 2026 had 32 discovered records with unknown delivery geography. The following register accounts for each of those 32 source records once. Delivery findings use the printed purchase and receiving terms of each original. Reverse auctions and duplicate source records keep their own identity. A known delivery does not establish that a bid is open.
+The frozen register at 09:37 IST on 30 November 2026 had 32 discovered records with unknown delivery geography. Following subsequent discovery and the 1 December 2026 evening local `official-layout-12` saved-document replay (`reprocess_saved`, 248 jobs, zero re-downloads), register-wide unknown delivery geography dropped from **44 -> 40 -> 34** across 258 discovered tenders (`target: 43`, `outside: 181`, including resolving `GEM/2026/B/7610104` SKIMS Soura PIN `190011` to `jammu-and-kashmir`). The following register accounts for each of the original 32 frozen source records once. Delivery findings use the printed purchase and receiving terms of each original. Reverse auctions and duplicate source records keep their own identity. A known delivery does not establish that a bid is open.
 
 ## Contractual destinations in the three JKMSCL originals
 

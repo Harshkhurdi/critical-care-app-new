@@ -7,6 +7,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.database import database_engine
+from critical_app.overview import read_tender_register
 from critical_app.readiness import schema_ready
 
 router = APIRouter()
@@ -178,29 +179,22 @@ def read_insights(conn: Connection, days: int) -> TenderInsights:
         ORDER BY coalesce(d.total,0) DESC, s.name, s.key
     """), parameters).mappings().all()
 
+    awaiting_ids = [
+        tender.key for tender in read_tender_register(conn) if tender.primary_disposition == "awaiting_verification"
+    ]
     verification = conn.execute(text("""
-        WITH awaiting AS (
-            SELECT t.id FROM tenders t
-            WHERE t.review_state <> 'excluded'
-                AND (t.procurement_status='unknown' OR (
-                    t.procurement_status='open' AND (t.auto_verification_conflict OR EXISTS (
-                        SELECT FROM pending_tender_legal_review c WHERE c.tender_id=t.id) OR CASE
-                        WHEN t.deadline_verified THEN t.deadline > now()
-                        ELSE coalesce(t.deadline_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date, true)
-                    END)))
-                AND NOT EXISTS (SELECT FROM active_tenders a WHERE a.id=t.id)
-        ), work AS (
-            SELECT a.id, EXISTS (SELECT FROM tender_documents d WHERE d.tender_id=a.id) AS has_document,
-                EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=a.id
+        WITH work AS (
+            SELECT EXISTS (SELECT FROM tender_documents d WHERE d.tender_id=t.id) AS has_document,
+                EXISTS (SELECT FROM verification_jobs j WHERE j.tender_id=t.id
                         AND j.state IN ('queued','running')) AS in_progress,
-                (SELECT state FROM verification_jobs j WHERE j.tender_id=a.id ORDER BY j.id DESC LIMIT 1) AS last_state
-            FROM awaiting a
+                (SELECT state FROM verification_jobs j WHERE j.tender_id=t.id ORDER BY j.id DESC LIMIT 1) AS last_state
+            FROM tenders t WHERE t.id = ANY(CAST(:awaiting_ids AS uuid[]))
         )
         SELECT count(*) AS awaiting, count(*) FILTER (WHERE NOT has_document) AS without_documents,
             count(*) FILTER (WHERE in_progress) AS queued_or_running,
             count(*) FILTER (WHERE NOT in_progress AND last_state IN ('partial','blocked','failed')) AS needs_attention
         FROM work
-    """)).mappings().one()
+    """), {"awaiting_ids": awaiting_ids}).mappings().one()
 
     document_activity = conn.execute(text("""
         WITH originals AS (

@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 from http.client import HTTPException
 from http.cookiejar import CookieJar
 import json
+import logging
 import os
 import re
 import ssl
@@ -17,14 +18,20 @@ from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
+from critical_app.buyer_watchlist import WATCHLIST_BY_KEY, anchor_watchlist_match, match_watchlist_buyer
 from critical_app.processing_metrics import measure
 
-from .listings import ListingAdapter, matches_for, stable_hash
+from . import public_http
+from .listings import (
+    DISCOVERY_LAYERS, NON_QUALIFYING_PACKAGE, ListingAdapter, is_generic_medical_package, matches_for, stable_hash,
+)
 from .public_http import (
     HTML_LIMIT, RESPONSE_TIMEOUT, SOCKET_TIMEOUT, TLS_CONTEXT, USER_AGENT, NoRedirect, access_error,
-    check_robots, has_captcha, read_body, retry_after,
+    check_robots, error_type_name, has_captcha, is_remote_disconnect, read_body, retry_after, safe_target,
 )
 from .types import FetchedPage, FetchError, PageSpec
+
+log = logging.getLogger(__name__)
 
 ORIGIN = "https://bidplus.gem.gov.in"
 LISTING = f"{ORIGIN}/all-bids"
@@ -59,14 +66,90 @@ DEEP_SEARCH_TERMS = {
     "gem-icu-monitor": "ICU monitor",
     "gem-vital-signs-monitor": "vital signs monitor",
     "gem-icu-equipment": "ICU equipment",
+    # Appended generic & custom BOQ discovery terms (never auto-confirmed from titles).
+    "gem-medical-equipment": "Medical Equipment",
+    "gem-nicu": "NICU",
+    "gem-picu": "PICU",
+    "gem-critical-care": "Critical Care",
+    "gem-emergency-equipment": "Emergency Equipment",
+    "gem-trauma-centre": "Trauma Centre",
+    "gem-ot-equipment": "OT Equipment",
+    "gem-cardiac-equipment": "Cardiac Equipment",
+    "gem-anaesthesia": "Anaesthesia",
+    "gem-biomedical-equipment": "Biomedical Equipment",
+    "gem-custom-bid-goods": "Custom Bid for Goods",
+    "gem-boq-bids": "BOQ",
+    # Appended buyer-anchored GeM discovery terms for priority regional & national buyers.
+    "gem-buyer-aiims-bathinda": "AIIMS Bathinda",
+    "gem-buyer-aiims-vijaypur": "AIIMS Vijaypur",
+    "gem-buyer-aiims-bilaspur": "AIIMS Bilaspur",
+    "gem-buyer-aiims-rishikesh": "AIIMS Rishikesh",
+    "gem-buyer-pgimer": "PGIMER",
+    "gem-buyer-gmch-chandigarh": "GMCH Chandigarh",
+    "gem-buyer-pgims-rohtak": "PGIMS Rohtak",
+    "gem-buyer-skims": "SKIMS",
+    "gem-buyer-jkmscl": "JKMSCL",
+    "gem-buyer-phsc": "PHSC",
+    "gem-buyer-hmscl": "HMSCL",
+    "gem-buyer-hpmscl": "HPMSCL",
+    "gem-buyer-hll": "HLL",
+    "gem-buyer-hites": "HITES",
+    "gem-buyer-afms": "AFMS",
+    # Appended Phase 15 dedicated regional buyer discovery scopes (strictly append-only).
+    "gem-buyer-pilbs-mohali": "PILBS Mohali",
+    "gem-buyer-bbmb-nangal": "Bhakra Beas",
+    "gem-buyer-mamc-agroha": "Agroha",
+    "gem-buyer-gmc-srinagar-garhwal": "Garhwal",
+    "gem-buyer-northern-railway-firozpur": "Ferozepur",
+}
+GENERIC_BOQ_DEEP_KEYS: frozenset[str] = frozenset((
+    "gem-hospital-equipment",
+    "gem-medical-equipment-boq",
+    "gem-icu-equipment",
+    "gem-medical-equipment",
+    "gem-nicu",
+    "gem-picu",
+    "gem-critical-care",
+    "gem-emergency-equipment",
+    "gem-trauma-centre",
+    "gem-ot-equipment",
+    "gem-cardiac-equipment",
+    "gem-anaesthesia",
+    "gem-biomedical-equipment",
+    "gem-custom-bid-goods",
+    "gem-boq-bids",
+))
+BUYER_ANCHORED_DEEP_KEYS: dict[str, str] = {
+    "gem-buyer-aiims-bathinda": "aiims-bathinda",
+    "gem-buyer-aiims-vijaypur": "aiims-vijaypur-jammu",
+    "gem-buyer-aiims-bilaspur": "aiims-bilaspur",
+    "gem-buyer-aiims-rishikesh": "aiims-rishikesh",
+    "gem-buyer-pgimer": "pgimer-chandigarh",
+    "gem-buyer-gmch-chandigarh": "gmch-32",
+    "gem-buyer-pgims-rohtak": "pgims-rohtak",
+    "gem-buyer-skims": "skims-soura",
+    "gem-buyer-jkmscl": "jkmscl",
+    "gem-buyer-phsc": "phsc",
+    "gem-buyer-hmscl": "hmscl",
+    "gem-buyer-hpmscl": "hpmscl",
+    "gem-buyer-hll": "hll",
+    "gem-buyer-hites": "hites",
+    "gem-buyer-afms": "afms",
+    "gem-buyer-pilbs-mohali": "pilbs-mohali",
+    "gem-buyer-bbmb-nangal": "bbmb-nangal",
+    "gem-buyer-mamc-agroha": "mamc-agroha",
+    "gem-buyer-gmc-srinagar-garhwal": "gmc-srinagar-garhwal",
+    "gem-buyer-northern-railway-firozpur": "northern-railway-firozpur",
 }
 DEFAULT_DEEP_CAP = 8
 MAX_DEEP_CAP = 20
 SCOPE = (
-    "GeM Quick checks nationwide equipment keywords. Regional discovery pages through dated public category, "
-    "medical buyer and consignee city searches. A matching search alone does not verify delivery or legal status."
+    "GeM Quick checks nationwide equipment keywords. Deep and Comprehensive discovery cover clinical categories, "
+    "generic/custom BOQ medical packages, buyer-anchored watchlist queries, and dated consignee/state searches. "
+    "A matching search alone never verifies equipment, delivery geography, or legal status."
 )
 HEALTH_MINISTRY = "Ministry of Health and Family Welfare"
+DEFENCE_MINISTRY = "Ministry of Defence"
 
 
 @dataclass(frozen=True)
@@ -77,11 +160,14 @@ class RegionalQuery:
     parent: str = ""
     # Fixed adjacent closing windows, measured in days from the run's IST start date.
     windows: tuple[int, ...] = (30,)
+    watchlist_buyer_key: str = ""
+    department: str = ""
 
 
-# Append new entries to preserve the checkpoint numbering of existing runs.
+# Append new entries to preserve the checkpoint numbering of existing runs (keep total < 100).
 # Values are the category options and exact ministry, organization and consignee
-# choices offered by the public Advanced Search form, including significant case/space.
+# choices offered by the public Advanced Search form, including significant case/space,
+# plus appended generic/custom BOQ and buyer-anchored public listing searches.
 CONSIGNEE_WINDOWS = (3, 4, 7, 7, 9)
 REGIONAL_QUERIES = (
     RegionalQuery("icu-ventilators-v2", "category", "home_medi_resp_posi_ic30503835"),
@@ -117,8 +203,84 @@ REGIONAL_QUERIES = (
     RegionalQuery("multipara-high-end-legacy", "category", "home_medi_pa46613086_acut_hi27020520"),
     RegionalQuery("multipara-low-end-legacy", "category", "home_medi_pa46613086_acut_mult"),
     RegionalQuery("central-monitoring-station", "category", "home_medi_pa46613086_acut_ce66633281"),
+    RegionalQuery("neonatal-ventilators", "category", "home_medi_resp_posi_ne40558627"),
+    RegionalQuery("transport-ventilators", "category", "home_medi_resp_posi_tr17277278"),
+    RegionalQuery("portable-ventilators-v2", "category", "home_medi_resp_posi_po37227350"),
+    RegionalQuery("niv-ventilators", "category", "home_medi_resp_posi_nivv"),
+    RegionalQuery("infusion-pump-combined", "category", "home_medi_intr_in70778182_intr"),
+    RegionalQuery("multipara-high-end-alt", "category", "home_medi_pa46613086_acut_mu72134163"),
+    # Appended Phase 12 missing official clinical categories (verified live in GeM categorybid).
+    RegionalQuery("icu-ventilator-legacy", "category", "home_medi_resp_posi_icuv"),
+    RegionalQuery("neonatal-ventilator-legacy", "category", "home_medi_resp_posi_neon"),
+    RegionalQuery("portable-ventilator-legacy", "category", "home_medi_resp_posi_port"),
+    RegionalQuery("transport-ventilator-legacy", "category", "home_medi_resp_posi_tran"),
+    RegionalQuery("adult-paediatric-ventilator", "category", "home_medi_resp_posi_vent"),
+    RegionalQuery("ventilator-generic", "category", "home_medi_resp_posi_ve77388422"),
+    RegionalQuery("niv-bipap-ventilator", "category", "home_medi_resp_posi_noni"),
+    RegionalQuery("c-arm-legacy", "category", "home_me11112750_me34755705_me07567488_carm"),
+    RegionalQuery("cardiac-support-pump-defibrillator", "category", "home_medi_emer_mobi_noni"),
+    # Appended Phase 12 generic & custom BOQ discovery queries (routed as unconfirmed candidates only).
+    RegionalQuery("generic-medical-equipment", "generic-boq", "Medical Equipment"),
+    RegionalQuery("generic-hospital-equipment", "generic-boq", "Hospital Equipment"),
+    RegionalQuery("generic-icu-equipment", "generic-boq", "ICU Equipment"),
+    RegionalQuery("generic-nicu", "generic-boq", "NICU"),
+    RegionalQuery("generic-picu", "generic-boq", "PICU"),
+    RegionalQuery("generic-critical-care", "generic-boq", "Critical Care"),
+    RegionalQuery("generic-emergency-equipment", "generic-boq", "Emergency Equipment"),
+    RegionalQuery("generic-trauma-centre", "generic-boq", "Trauma Centre"),
+    RegionalQuery("generic-ot-equipment", "generic-boq", "OT Equipment"),
+    RegionalQuery("generic-cardiac-equipment", "generic-boq", "Cardiac Equipment"),
+    RegionalQuery("generic-anaesthesia", "generic-boq", "Anaesthesia"),
+    RegionalQuery("generic-biomedical-equipment", "generic-boq", "Biomedical Equipment"),
+    RegionalQuery("generic-custom-bid-goods", "generic-boq", "Custom Bid for Goods"),
+    RegionalQuery("generic-boq-bids", "generic-boq", "BOQ"),
+    # Appended Phase 12 buyer-anchored GeM discovery queries across priority target-region & national buyers.
+    # Exact GeM Advanced Search ministry/buyer-state org names (verified live in org-list-adv) plus
+    # keyword anchors for sub-campus/state-corporation bids with generic or misfiled categories.
+    RegionalQuery("buyer-aiims-bathinda", "buyer-keyword", "AIIMS Bathinda", watchlist_buyer_key="aiims-bathinda"),
+    RegionalQuery("buyer-aiims-vijaypur", "buyer-keyword", "AIIMS Vijaypur", watchlist_buyer_key="aiims-vijaypur-jammu"),
+    RegionalQuery("buyer-aiims-bilaspur", "buyer-keyword", "AIIMS Bilaspur", watchlist_buyer_key="aiims-bilaspur"),
+    RegionalQuery("buyer-aiims-rishikesh", "buyer-keyword", "AIIMS Rishikesh", watchlist_buyer_key="aiims-rishikesh"),
+    RegionalQuery("buyer-pgimer", "buyer-keyword", "PGIMER", watchlist_buyer_key="pgimer-chandigarh"),
+    RegionalQuery("buyer-gmch-chandigarh", "buyer-keyword", "GMCH Chandigarh", watchlist_buyer_key="gmch-32"),
+    RegionalQuery("buyer-pgims-rohtak", "buyer-keyword", "PGIMS Rohtak", watchlist_buyer_key="pgims-rohtak"),
+    RegionalQuery("buyer-skims", "buyer-state", "Sher-i-Kashmir Institute of Medical Sciences Srinagar", "JAMMU & KASHMIR", watchlist_buyer_key="skims-soura"),
+    RegionalQuery("buyer-jkmscl", "buyer-keyword", "JKMSCL", watchlist_buyer_key="jkmscl"),
+    RegionalQuery("buyer-phsc", "buyer-keyword", "PHSC", watchlist_buyer_key="phsc"),
+    RegionalQuery("buyer-hmscl", "buyer-keyword", "HMSCL", watchlist_buyer_key="hmscl"),
+    RegionalQuery("buyer-hpmscl", "buyer-keyword", "HPMSCL", watchlist_buyer_key="hpmscl"),
+    RegionalQuery("buyer-hll", "ministry", "HLL Lifecare Limited", HEALTH_MINISTRY, watchlist_buyer_key="hll"),
+    RegionalQuery("buyer-hites", "ministry", "HLL INFRA TECH SERVICES Limited", HEALTH_MINISTRY, watchlist_buyer_key="hites"),
+    RegionalQuery("buyer-afms", "ministry", "DG Armed Forces Medical Service", DEFENCE_MINISTRY, watchlist_buyer_key="afms"),
+    RegionalQuery("buyer-bfuhs-faridkot", "buyer-state", "Baba Farid University of Health Sciences Faridkot", "PUNJAB", watchlist_buyer_key="bfuhs-ggsmch-faridkot"),
+    RegionalQuery("buyer-aims-mohali", "buyer-state", "Dr B R Ambedkar State Institute of Medical Science", "PUNJAB", watchlist_buyer_key="aims-mohali"),
+    RegionalQuery("buyer-gmc-amritsar", "buyer-state", "Government Medical College Amritsar", "PUNJAB", watchlist_buyer_key="gmc-amritsar"),
+    # Appended Phase 15 dedicated regional buyer-keyword discovery scopes (strictly append-only).
+    RegionalQuery("buyer-pilbs-mohali", "buyer-keyword", "PILBS Mohali", watchlist_buyer_key="pilbs-mohali"),
+    RegionalQuery("buyer-bbmb-nangal", "buyer-keyword", "Bhakra Beas", watchlist_buyer_key="bbmb-nangal"),
+    RegionalQuery("buyer-mamc-agroha", "buyer-keyword", "Agroha", watchlist_buyer_key="mamc-agroha"),
+    RegionalQuery("buyer-gmc-srinagar-garhwal", "buyer-keyword", "Garhwal", watchlist_buyer_key="gmc-srinagar-garhwal"),
+    RegionalQuery("buyer-northern-railway-firozpur", "buyer-keyword", "Ferozepur", watchlist_buyer_key="northern-railway-firozpur"),
+    # Appended Phase 16 state Health/Medical Education department scopes (organization='N/A' on GeM).
+    RegionalQuery("dept-punjab-health", "buyer-state", "N/A", "PUNJAB", watchlist_buyer_key="punjab-civil-district-hospitals", department="Health and Family Welfare Department Punjab"),
+    RegionalQuery("dept-haryana-health", "buyer-state", "N/A", "HARYANA", watchlist_buyer_key="haryana-dghs-civil-hospitals", department="Health Department Haryana"),
+    RegionalQuery("dept-jk-health", "buyer-state", "N/A", "JAMMU & KASHMIR", watchlist_buyer_key="dhs-jk", department="Health and Medical Education Department Jammu and Kashmir"),
+    RegionalQuery("dept-chandigarh-health", "buyer-state", "N/A", "CHANDIGARH", watchlist_buyer_key="chandigarh-health", department="Health Department Chandigarh"),
+    RegionalQuery("dept-hp-health", "buyer-state", "N/A", "HIMACHAL PRADESH", watchlist_buyer_key="himachal-health-dmer", department="Health and Family Welfare Department Himachal Pradesh"),
+    RegionalQuery("dept-uk-health", "buyer-state", "N/A", "UTTARAKHAND", watchlist_buyer_key="uttarakhand-base-district-hospitals", department="Medical Health and Family Welfare Department Uttarakhand"),
 )
 REGIONAL_BY_KEY = {query.key: (index, query) for index, query in enumerate(REGIONAL_QUERIES, 1)}
+REGIONAL_WATCHLIST_KEYS: dict[str, str] = {
+    "pgimer-chandigarh": "pgimer-chandigarh",
+    "punjab-health-systems": "phsc",
+    "gmch-chandigarh": "gmch-32",
+    "gmc-nahan": "gmc-nahan",
+    "jk-medical-supplies": "jkmscl",
+    "haryana-medical-education": "dmer-haryana",
+    "uttarakhand-health": "nhm-uttarakhand",
+    **{query.key: query.watchlist_buyer_key for query in REGIONAL_QUERIES if query.watchlist_buyer_key},
+}
+KEYWORD_REGIONAL_FORMS: frozenset[str] = frozenset(("generic-boq", "buyer-keyword"))
 BID_NUMBER = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}")
 LISTING_ALIASES = {
     "PATIENT_MONITORS": r"\bcentral (?:patient )?monitoring (?:systems?|stations?)\b",
@@ -126,14 +288,106 @@ LISTING_ALIASES = {
     "INFUSION_PUMPS": r"\binfusion workstations?\b",
 }
 MEDICAL_BUNDLE = re.compile(
-    r"\b(?:intensive care(?: unit)?|ICU|critical[ -]care)\s+(?:medical\s+)?(?:equipments?|packages?|BOQ)\b"
-    r"|\b(?:hospital|medical)\s+equipments?\s+(?:packages?|bundles?|BOQ)\b"
+    r"\b(?:intensive care(?: unit)?|ICU|NICU|PICU|CCU|critical[ -]care(?: block| unit)?|"
+    r"emergency(?: department)?|trauma(?: centre| center)?|OT|operation theat(?:re|er)|"
+    r"operating theat(?:re|er)|cardiac(?: care)?|ana?esthesia|biomedical)\s+(?:medical\s+)?"
+    r"(?:equipments?|machinery|devices?|packages?|bundles?|BOQ|setup|turnkey)\b"
+    r"|\b(?:hospital|medical|clinical|biomedical)\s+equipments?\s+(?:packages?|bundles?|BOQ)\b"
     r"|\b(?:supply|procurement|purchase)\s+(?:and installation\s+)?of\s+(?:various\s+)?"
-    r"(?:medical|hospital|radiology|operating theat(?:re|er)|emergency)\s+equipments?\b"
-    r"|\bBOQ\b.{0,40}\b(?:medical|hospital|ICU|critical[ -]care)\s+equipments?\b"
-    r"|^(?:medical|hospital)\s+equipments?(?: items)?\.?$",
+    r"(?:medical|hospital|biomedical|radiology|operating theat(?:re|er)|operation theat(?:re|er)|"
+    r"OT|ICU|NICU|PICU|critical[ -]care|emergency|trauma(?: centre| center)?|cardiac|ana?esthesia)\s+"
+    r"(?:equipments?|packages?|bundles?|items?)\b"
+    r"|\bBOQ\b.{0,40}\b(?:medical|hospital|biomedical|ICU|NICU|PICU|critical[ -]care|emergency|"
+    r"trauma(?: centre| center)?|OT|cardiac|ana?esthesia)\s+(?:equipments?|packages?|items?)\b"
+    r"|^(?:medical|hospital|biomedical)\s+equipments?(?: items)?\.?$",
     re.IGNORECASE,
 )
+OPAQUE_GENERIC_CATEGORY = re.compile(
+    r"^(?:custom bid(?: for goods)?|boq(?: bid| title)?|bunch bid|"
+    r"(?:medical|hospital|icu|nicu|picu|critical[ -]care|emergency|ot|biomedical)?"
+    r"\s*(?:equipments?|machinery|items?|goods))$",
+    re.IGNORECASE,
+)
+OPAQUE_GENERIC_TITLE = re.compile(
+    r"^(?:|boq(?:[ _/-]*[0-9a-z]{1,8})?|custom bid(?: for goods)?|"
+    r"tender(?:[ _/-]*[0-9a-z]{1,8})?|procurement(?: of)?(?: goods| items| equipments?)?|"
+    r"(?:medical|hospital|icu|nicu|picu|critical[ -]care|emergency|trauma(?: centre| center)?|"
+    r"ot|cardiac|ana?esthesia|biomedical)\s*(?:equipments?|items?|goods|boq|package|setup)?)$",
+    re.IGNORECASE,
+)
+ROW_BUYER_FIELDS: tuple[str, ...] = (
+    "ba_official_details_minName",
+    "ba_official_details_deptName",
+    "ba_official_details_orgName",
+    "b_organization",
+    "b_buyer_name",
+)
+
+
+def deep_query_discovery_layer(query_key: str) -> str:
+    if query_key in BUYER_ANCHORED_DEEP_KEYS:
+        return "buyer_watchlist"
+    if query_key in GENERIC_BOQ_DEEP_KEYS:
+        return "generic_boq"
+    return "category"
+
+
+def regional_query_discovery_layer(query: RegionalQuery) -> str:
+    if query.form == "category":
+        return "category"
+    if query.form in {"boq", "generic-boq"}:
+        return "generic_boq"
+    return "buyer_watchlist"
+
+
+def extract_row_buyer_text(row: dict) -> str:
+    parts: list[str] = []
+    for field in ROW_BUYER_FIELDS:
+        raw = row.get(field)
+        values = raw if isinstance(raw, list) else [raw]
+        for value in values:
+            if isinstance(value, str) and value.strip():
+                cleaned = " ".join(unescape(value).split())
+                if cleaned and cleaned not in parts:
+                    parts.append(cleaned)
+    return " | ".join(parts)
+
+
+def is_opaque_generic_boq_or_custom_goods(row: dict, visible_fields: list[str]) -> bool:
+    """Identify opaque Custom Bid for Goods / BOQ rows without non-medical exclusions.
+
+    Used strictly when paired with a medical buyer-watchlist anchor so bids with
+    opaque titles like 'Custom Bid for Goods / BOQ-04' are queued as unconfirmed
+    candidates for document-level verification rather than silently missed.
+    """
+    combined = " ".join(part for part in visible_fields if part)
+    if not combined or NON_QUALIFYING_PACKAGE.search(combined):
+        return False
+    category_field = visible_fields[0] if visible_fields else ""
+    title_field = visible_fields[1] if len(visible_fields) > 1 else ""
+    if not OPAQUE_GENERIC_CATEGORY.fullmatch(category_field):
+        return False
+    if not OPAQUE_GENERIC_TITLE.fullmatch(title_field):
+        return False
+    cat_id = first_value(row, "b_cat_id")
+    is_boq = first_value(row, "bd_details_is_boq") in {True, 1, "1", "true", "True"}
+    is_custom = first_value(row, "b_is_custom_item") in {True, 1, "1", "true", "True"}
+    is_boq_cat = isinstance(cat_id, str) and "boq" in cat_id.lower()
+    is_explicit_label = bool(re.search(r"\b(?:custom bid|boq)\b", combined, re.IGNORECASE))
+    return is_boq or is_custom or is_boq_cat or is_explicit_label
+
+
+def detect_repeated_page(
+    seen_references: set[str],
+    notices: list[dict],
+    *,
+    page_number: int,
+) -> bool:
+    """Detect repeated result pages (> 1) when every bid reference was already observed."""
+    if page_number <= 1 or not notices or len(seen_references) < 2:
+        return False
+    page_refs = {n["reference"] for n in notices if isinstance(n.get("reference"), str) and n["reference"]}
+    return bool(page_refs) and page_refs <= seen_references
 
 
 class SearchControls(HTMLParser):
@@ -175,39 +429,46 @@ def search_token(html: str) -> str:
 
 @measure("source_request")
 def request_body(opener, request: Request, allowed_types: set[str], *, empty_404=None) -> bytes:
-    deadline = monotonic() + RESPONSE_TIMEOUT
-    try:
-        with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
-            if response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                raise access_error(response, HTML_LIMIT, deadline, response.status)
-            if response.status != 200 or response.headers.get_content_type() not in allowed_types:
-                raise FetchError("UNEXPECTED_RESPONSE", "GeM returned an unexpected response type.", http_status=response.status)
-            return read_body(response, HTML_LIMIT, deadline)
-    except HTTPError as response:
-        with response:
-            status = response.code
-            delay = retry_after(response.headers.get("Retry-After"))
-            if status == 429 or (status == 503 and delay is not None):
-                raise FetchError("RATE_LIMITED", "GeM requested a pause.", http_status=status, retry_after_seconds=delay) from None
-            if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                raise access_error(response, HTML_LIMIT, deadline, status) from None
-            if status == 404 and request.get_method() == "POST" and (
-                request.full_url == ADVANCED_SEARCH or empty_404
+    repeatable = request.data is None or isinstance(request.data, (bytes, bytearray))
+    delays = public_http.DISCONNECT_BACKOFF if repeatable else ()
+    for attempt in range(len(delays) + 1):
+        deadline = monotonic() + RESPONSE_TIMEOUT
+        try:
+            with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
+                if response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                    raise access_error(response, HTML_LIMIT, deadline, response.status)
+                if response.status != 200 or response.headers.get_content_type() not in allowed_types:
+                    raise FetchError("UNEXPECTED_RESPONSE", "GeM returned an unexpected response type.", http_status=response.status)
+                return read_body(response, HTML_LIMIT, deadline)
+        except HTTPError as response:
+            with response:
+                status = response.code
+                delay = retry_after(response.headers.get("Retry-After"))
+                if status == 429 or (status == 503 and delay is not None):
+                    raise FetchError("RATE_LIMITED", "GeM requested a pause.", http_status=status, retry_after_seconds=delay) from None
+                if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                    raise access_error(response, HTML_LIMIT, deadline, status) from None
+                if status == 404 and request.get_method() == "POST" and (
+                    request.full_url in {ADVANCED_SEARCH, SEARCH} or empty_404
+                ):
+                    body = read_body(response, HTML_LIMIT, deadline)
+                    if (empty_404 or is_empty_advanced_result)(body):
+                        return body
+                if 300 <= status < 400:
+                    raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status) from None
+                raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
+        except (URLError, OSError, HTTPException) as error:
+            if is_remote_disconnect(error) and attempt < len(delays):
+                public_http.sleep(delays[attempt])
+                continue
+            if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
+                getattr(error, "reason", None), ssl.SSLCertVerificationError
             ):
-                body = read_body(response, HTML_LIMIT, deadline)
-                if (empty_404 or is_empty_advanced_result)(body):
-                    return body
-            if 300 <= status < 400:
-                raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status) from None
-            raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
-    except (URLError, OSError, HTTPException) as error:
-        if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
-            getattr(error, "reason", None), ssl.SSLCertVerificationError
-        ):
-            raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the GeM TLS certificate.") from None
-        if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
-            raise FetchError("TIMEOUT", "GeM exceeded the request time limit.") from None
-        raise FetchError("NETWORK_ERROR", "The GeM connection failed.") from None
+                raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the GeM TLS certificate.") from None
+            if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+                raise FetchError("TIMEOUT", "GeM exceeded the request time limit.") from None
+            log.warning("GeM connection failed for %s (%s).", safe_target(request.full_url), error_type_name(error))
+            raise FetchError("NETWORK_ERROR", "The GeM connection failed.") from None
 
 
 def anonymous_form(url):
@@ -250,7 +511,7 @@ def advanced_payload(query, start, end, ordinal):
                 "bidEndFromBoq": start, "bidEndToBoq": end, "page": ordinal}
     return {"searchType": "ministry-search", "ministry": query.parent if query.form == "ministry" else "",
             "buyerState": query.parent if query.form == "buyer-state" else "", "organization": query.value,
-            "department": "", "bidEndFromMin": start, "bidEndToMin": end, "page": ordinal}
+            "department": query.department, "bidEndFromMin": start, "bidEndToMin": end, "page": ordinal}
 
 
 def advanced_token(html, query, payload):
@@ -353,8 +614,60 @@ def listed_date(value) -> tuple[str | None, str | None]:
     return date.astimezone(timezone.utc).date().isoformat(), value
 
 
+BROAD_NON_MEDICAL_HIERARCHY_LEVELS: frozenset[str] = frozenset((
+    "government of punjab",
+    "government of haryana",
+    "government of uttarakhand",
+    "government of himachal pradesh",
+    "government of jammu and kashmir",
+    "chandigarh administration",
+    "ministry of power",
+    "ministry of railways",
+    "ministry of defence",
+    "ministry of labour and employment",
+    "department of atomic energy",
+    "northern railway",
+))
+MEDICAL_UNIT_HINT = re.compile(
+    r"\b(?:hospital|medical|clinical|dispensary|health(?:\s+care|\s+centre|\s+center|\s+unit)?|"
+    r"icu|nicu|picu|trauma|cardiac|surgical|pharmacy)\b",
+    re.IGNORECASE,
+)
+
+
+def _buyer_text_compatible_with_anchor(buyer_text: str, anchor_buyer_key: str) -> bool:
+    buyer = WATCHLIST_BY_KEY.get(anchor_buyer_key)
+    if buyer is None:
+        return False
+    if not buyer_text:
+        return buyer.medical_dedicated
+    for guard in buyer.exclude_patterns:
+        if re.search(guard, buyer_text, re.IGNORECASE):
+            return False
+    lowered = buyer_text.casefold()
+    levels = buyer.department_hierarchy[-1:] if not buyer.medical_dedicated else buyer.department_hierarchy
+    for level in levels:
+        cleaned = re.sub(r"\s*\([^)]*\)\s*", " ", level).strip().casefold()
+        if cleaned and cleaned not in BROAD_NON_MEDICAL_HIERARCHY_LEVELS and cleaned in lowered:
+            return True
+    return False
+
+
 @measure("listing_parsing")
-def parse_result_page(body: str, page_number: int, *, include_portal_identity=False, document_link=None) -> tuple[list[dict], int]:
+def parse_result_page(
+    body: str,
+    page_number: int,
+    *,
+    include_portal_identity=False,
+    document_link=None,
+    discovery_layer: str | None = None,
+    query_key: str | None = None,
+    anchor_buyer_key: str | None = None,
+    anchor_query_value: str | None = None,
+    strict_anchor: bool = False,
+) -> tuple[list[dict], int]:
+    if discovery_layer is not None and discovery_layer not in DISCOVERY_LAYERS:
+        raise ValueError("Invalid GeM discovery layer.")
     envelope = json.loads(body)
     if not isinstance(envelope, dict) or type(envelope.get("status")) is not int or envelope["status"] != 1:
         raise ValueError("Unsuccessful GeM envelope.")
@@ -403,8 +716,31 @@ def parse_result_page(body: str, page_number: int, *, include_portal_identity=Fa
         for group, alias in LISTING_ALIASES.items():
             if group not in categories and re.search(alias, visible_text, re.IGNORECASE):
                 categories.append(group)
+        full_category = first_value(row, "bd_category_name")
+        if isinstance(full_category, str) and full_category.strip():
+            full_category_clean = " ".join(unescape(full_category).split())
+            for group in matches_for(full_category_clean):
+                if group not in categories:
+                    categories.append(group)
+            for group in ("C_ARM", "INFUSION_PUMPS"):
+                if group not in categories and re.search(LISTING_ALIASES[group], full_category_clean, re.IGNORECASE):
+                    categories.append(group)
         start_date, start_timestamp = listed_date(first_value(row, "final_start_date_sort"))
         end_date, end_timestamp = listed_date(first_value(row, "final_end_date_sort"))
+        buyer_text = extract_row_buyer_text(row)
+        watchlist_match = match_watchlist_buyer(buyer_text) if buyer_text else None
+        if visible_text.strip() and (
+            watchlist_match is None or watchlist_match["delivery_scope"] == "pan_india"
+        ):
+            visible_match = match_watchlist_buyer(visible_text)
+            if visible_match is not None and (
+                watchlist_match is None or visible_match["delivery_scope"] != "pan_india"
+            ):
+                watchlist_match = visible_match
+        if watchlist_match is None and anchor_buyer_key and (
+            strict_anchor or _buyer_text_compatible_with_anchor(buyer_text, anchor_buyer_key)
+        ):
+            watchlist_match = anchor_watchlist_match(anchor_buyer_key, query_value=anchor_query_value)
         notice = {
             "key": stable_hash("gem-bid", reference),
             "reference": reference,
@@ -417,8 +753,33 @@ def parse_result_page(body: str, page_number: int, *, include_portal_identity=Fa
         }
         if include_portal_identity:
             notice.update(gem_bid_id=identifier, gem_bid_type=bid_type)
-        if not categories and any(MEDICAL_BUNDLE.search(field) for field in visible_fields):
-            notice["potential_medical"] = True
+        if discovery_layer is not None:
+            notice["discovery_layer"] = discovery_layer
+        if query_key is not None:
+            notice["discovery_query"] = query_key
+        if buyer_text:
+            notice["listed_buyer_department"] = buyer_text
+        if watchlist_match is not None:
+            notice["watchlist_match"] = watchlist_match
+        if not categories:
+            if not NON_QUALIFYING_PACKAGE.search(visible_text) and any(
+                MEDICAL_BUNDLE.search(field) or is_generic_medical_package(field)
+                for field in (*visible_fields, visible_text)
+            ):
+                notice["potential_medical"] = True
+                if discovery_layer is not None:
+                    notice["candidate_reason"] = "generic_medical_bundle"
+            elif (
+                watchlist_match is not None
+                and (watchlist_match["region_group"] != "national" or strict_anchor)
+                and (
+                    watchlist_match.get("medical_dedicated", True)
+                    or bool(MEDICAL_UNIT_HINT.search(f"{buyer_text} {visible_text}"))
+                )
+                and is_opaque_generic_boq_or_custom_goods(row, visible_fields)
+            ):
+                notice["potential_medical"] = True
+                notice["candidate_reason"] = "buyer_watchlist_generic_boq"
         notices.append(notice)
     return notices, total
 
@@ -438,8 +799,33 @@ class GeMAdapter(ListingAdapter):
             raise ValueError(f"CRITICALCARE_GEM_DEEP_PAGE_CAP must be an integer from 1 to {MAX_DEEP_CAP}.")
         self.deep_page_cap = int(configured_cap)
         self.quick_pages = tuple(PageSpec(key, number, LISTING) for number, key in enumerate(SEARCH_TERMS, start=1))
+        self._seen_query_refs: dict[str, set[str]] = {}
         super().__init__("gem", self.quick_pages, parse_listing,
                          "gem-ongoing-keywords-v3", SCOPE)
+
+    def _record_and_check_pagination(self, scope: str, ordinal: int, notices: list[dict]) -> None:
+        if ordinal > 1 and not notices:
+            raise FetchError(
+                "RESULT_SET_CHANGED",
+                "GeM returned an unexpected empty result page after page 1. Recheck this search.",
+            )
+        refs = {n["reference"] for n in notices if isinstance(n.get("reference"), str) and n["reference"]}
+        if ordinal == 1:
+            if len(refs) >= 2:
+                if len(self._seen_query_refs) >= 256 and scope not in self._seen_query_refs:
+                    self._seen_query_refs.pop(next(iter(self._seen_query_refs)))
+                self._seen_query_refs[scope] = set(refs)
+            else:
+                self._seen_query_refs.pop(scope, None)
+            return
+        prior = self._seen_query_refs.get(scope)
+        if prior and detect_repeated_page(prior, notices, page_number=ordinal):
+            raise FetchError(
+                "RESULT_SET_CHANGED",
+                "GeM repeated previously seen bid results on a later page. Recheck this search.",
+            )
+        if prior is not None and len(refs) >= 2:
+            prior.update(refs)
 
     def plan(self) -> list[PageSpec]:
         return list(self.quick_pages)
@@ -462,11 +848,12 @@ class GeMAdapter(ListingAdapter):
     def regional_page(query, window, start, end, ordinal):
         index, _ = REGIONAL_BY_KEY[query.key]
         key = f"deep:regional-{query.key}:w{window}:{start.isoformat()}:{end.isoformat()}:{ordinal}"
-        return PageSpec(key, 1000 * ordinal + 100 * window + index, ADVANCED)
+        url = LISTING if query.form in KEYWORD_REGIONAL_FORMS else ADVANCED
+        return PageSpec(key, 1000 * ordinal + 100 * window + index, url)
 
     @classmethod
     def regional_position(cls, page):
-        if page is None or page.url != ADVANCED:
+        if page is None or page.url not in {ADVANCED, LISTING}:
             return None
         match = re.fullmatch(r"deep:regional-([a-z0-9-]+):w([0-9]):(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):([1-9][0-9]*)", page.key, re.ASCII)
         if not match:
@@ -481,6 +868,7 @@ class GeMAdapter(ListingAdapter):
         except ValueError:
             return None
         if (window >= len(query.windows) or (end - start).days + 1 != query.windows[window]
+                or (query.form in KEYWORD_REGIONAL_FORMS and ordinal > MAX_DEEP_CAP)
                 or page != cls.regional_page(query, window, start, end, ordinal)):
             return None
         return query, window, start, end, ordinal
@@ -521,18 +909,35 @@ class GeMAdapter(ListingAdapter):
         checkpoint_cap = None
         if position is None:
             query_key, ordinal, cap = page.key, 1, 1
-            body = submit_search(SEARCH_TERMS[query_key])
+            term = SEARCH_TERMS[query_key]
+            body = submit_search(term)
         else:
             query_key, ordinal, checkpoint_cap = position
             # Older runs used the original default without storing it in the key.
             cap = checkpoint_cap if checkpoint_cap is not None else max(DEFAULT_DEEP_CAP, ordinal)
-            body = submit_search(DEEP_SEARCH_TERMS[query_key], ordinal)
-        try:
-            notices, total = parse_result_page(body.decode("utf-8-sig"), ordinal)
-        except (ValueError, OverflowError, RecursionError):
-            if has_captcha(body.decode("utf-8", errors="replace")):
-                raise FetchError("CAPTCHA_REQUIRED", "GeM explicitly requested a CAPTCHA.") from None
-            raise FetchError("PARSE_ERROR", "GeM returned an unverified page of search results.") from None
+            term = DEEP_SEARCH_TERMS[query_key]
+            body = submit_search(term, ordinal)
+        layer = deep_query_discovery_layer(query_key)
+        anchor_buyer = BUYER_ANCHORED_DEEP_KEYS.get(query_key)
+        if is_empty_advanced_result(body):
+            if ordinal != 1:
+                raise FetchError("RESULT_SET_CHANGED", "GeM no longer returns a previously reported result page. Recheck this search.")
+            notices, total = [], 0
+        else:
+            try:
+                notices, total = parse_result_page(
+                    body.decode("utf-8-sig"),
+                    ordinal,
+                    discovery_layer=layer,
+                    query_key=query_key,
+                    anchor_buyer_key=anchor_buyer,
+                    anchor_query_value=term,
+                )
+            except (ValueError, OverflowError, RecursionError):
+                if has_captcha(body.decode("utf-8", errors="replace")):
+                    raise FetchError("CAPTCHA_REQUIRED", "GeM explicitly requested a CAPTCHA.") from None
+                raise FetchError("PARSE_ERROR", "GeM returned an unverified page of search results.") from None
+        self._record_and_check_pagination(f"deep:{query_key}", ordinal, notices)
         reported_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
         followups = tuple(self.deep_page(query_key, later, checkpoint_cap)
                           for later in range(ordinal + 1, min(reported_pages, cap) + 1))
@@ -542,6 +947,41 @@ class GeMAdapter(ListingAdapter):
         return FetchedPage(notices, len(body), sha256(body).hexdigest(), page, followups, total, scope_limit)
 
     def fetch_regional(self, page, query, window, start, end, ordinal):
+        layer = regional_query_discovery_layer(query)
+        anchor_buyer = REGIONAL_WATCHLIST_KEYS.get(query.key)
+        scope = f"regional:{query.key}:w{window}:{start.isoformat()}:{end.isoformat()}"
+        if query.form in KEYWORD_REGIONAL_FORMS:
+            check_robots(LISTING, ROBOTS)
+            check_robots(SEARCH, ROBOTS)
+            body = submit_search(query.value, ordinal)
+            if is_empty_advanced_result(body):
+                if ordinal != 1:
+                    raise FetchError("RESULT_SET_CHANGED", "GeM no longer returns a previously reported result page. Recheck this search.")
+                notices, total = [], 0
+            else:
+                try:
+                    notices, total = parse_result_page(
+                        body.decode("utf-8-sig"),
+                        ordinal,
+                        discovery_layer=layer,
+                        query_key=query.key,
+                        anchor_buyer_key=anchor_buyer,
+                        anchor_query_value=query.value,
+                    )
+                except (ValueError, OverflowError, RecursionError):
+                    if has_captcha(body.decode("utf-8", errors="replace")):
+                        raise FetchError("CAPTCHA_REQUIRED", "GeM explicitly requested a CAPTCHA.") from None
+                    raise FetchError("PARSE_ERROR", "GeM returned an unverified keyword discovery page.") from None
+            self._record_and_check_pagination(scope, ordinal, notices)
+            cap = self.deep_page_cap
+            reported_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+            followups = (self.regional_page(query, window, start, end, ordinal + 1),) if ordinal < min(reported_pages, cap) else ()
+            scope_limit = (
+                f"GeM {layer.replace('_', ' ')} search scope covers the first {cap} result page(s) per query."
+                if reported_pages > cap else None
+            )
+            return FetchedPage(notices, len(body), sha256(body).hexdigest(), page, followups, total, scope_limit)
+
         body = submit_advanced(query, start, end, ordinal)
         if is_empty_advanced_result(body):
             if ordinal != 1:
@@ -549,7 +989,15 @@ class GeMAdapter(ListingAdapter):
             notices, total = [], 0
         else:
             try:
-                notices, total = parse_result_page(body.decode("utf-8-sig"), ordinal)
+                notices, total = parse_result_page(
+                    body.decode("utf-8-sig"),
+                    ordinal,
+                    discovery_layer=layer,
+                    query_key=query.key,
+                    anchor_buyer_key=anchor_buyer,
+                    anchor_query_value=query.value,
+                    strict_anchor=query.form in {"ministry", "buyer-state"},
+                )
                 if any(not n["listed_end_date"] or not start.isoformat() <= n["listed_end_date"] <= end.isoformat()
                        for n in notices):
                     raise ValueError("GeM returned results outside the submitted closing window.")
@@ -557,6 +1005,7 @@ class GeMAdapter(ListingAdapter):
                 if has_captcha(body.decode("utf-8", errors="replace")):
                     raise FetchError("CAPTCHA_REQUIRED", "GeM explicitly requested a CAPTCHA.") from None
                 raise FetchError("PARSE_ERROR", "GeM returned an unverified advanced search page or closing date.") from None
+        self._record_and_check_pagination(scope, ordinal, notices)
         followups = ()
         if ordinal * PAGE_SIZE < total:
             followups = (self.regional_page(query, window, start, end, ordinal + 1),)

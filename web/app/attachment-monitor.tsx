@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Panel, TextLink, count, labelOf, safeSource } from "./dashboard-ui";
+import "./tender-visibility.css";
 
 type Attachment = {
   id: string; url: string; host: string; kind: string | null; role: string | null;
@@ -11,24 +12,32 @@ type Attachment = {
   digest: string | null; local_copy: boolean; retry_eligible: boolean;
   last_error: string | null; detail: string | null;
   duplicate_of?: string | null;
-  review_reason?: string | null; next_review_action?: string | null;
+  review_reason?: string | null; next_review_action?: string | null; review_disposition?: string | null;
 };
 type FoundItem = { description: string; quantity?: number | null; location?: string };
 type Findings = { items?: FoundItem[]; notes?: string[]; ocr_review?: { items?: FoundItem[] } };
 type AttachmentDetail = Attachment & { findings?: Findings | null;
   parents?: { document_id: string; official_id: string; page_number: number; source_key: string; url: string }[];
   page_recovery?: { page_number: number; status: string; reason: string | null; text: string | null }[];
+  sheet_recovery?: { sheet_index?: number; page_number?: number; sheet_name?: string | null; status: string;
+    rows_inspected?: number | null; last_row?: number | null; items_found?: number | null;
+    columns_truncated?: boolean; reason?: string | null; text?: string | null }[];
   review_decisions?: { action: string; note: string; reviewed_at: string }[] };
 type Snapshot = { summary: Record<string, number>; items: Attachment[]; total: number };
 const pageSize = 25;
-const totals = [
-  ["total", "Linked files"], ["legacy", "From the evidence audit"], ["pending", "Awaiting inspection"],
-  ["queued", "Queued"], ["running", "Running"], ["downloaded", "Downloaded"],
-  ["local", "Available locally"], ["duplicate", "Duplicates"], ["extracted", "Extracted"],
+const headlineTotals = [
+  ["total", "Linked files"], ["eligible", "Eligible to process"], ["downloaded", "Downloaded"],
+  ["extracted", "Extracted"], ["actionable_review", "Actionable review"],
+  ["informational_dispositions", "Informational dispositions"],
+] as const;
+const detailTotals = [
+  ["manual", "Manual dispositions (total)"], ["tender_updated", "Tenders updated"],
+  ["legacy", "From the evidence audit"], ["pending", "Awaiting inspection"],
+  ["queued", "Queued"], ["running", "Running"],
+  ["local", "Available locally"], ["duplicate", "Duplicates"],
   ["ocr_required", "Needs OCR review"], ["relevant", "Relevant documents"], ["irrelevant", "Unrelated documents"],
-  ["candidate_created", "Tenders discovered"], ["tender_updated", "Tenders updated"], ["evidence_recovered", "Evidence recovered"],
-  ["failed", "Failed"], ["captcha", "CAPTCHA"], ["blocked", "Access restricted"], ["manual", "Manual review"],
-  ["eligible", "Eligible to process"],
+  ["candidate_created", "Tenders discovered"], ["evidence_recovered", "Evidence recovered"],
+  ["failed", "Failed"], ["captcha", "CAPTCHA"], ["blocked", "Access restricted"],
 ] as const;
 const actions = [
   ["inventory", "Refresh Linked File Inventory"], ["inventory_additional", "Find Links in Saved Originals"],
@@ -115,6 +124,23 @@ function AttachmentInspection({ file, onChanged }: { file: Attachment; onChanged
         {entry.text ? <p>{entry.text}</p> : null}
       </li>)}
     </ol></details> : null}
+    {detail?.sheet_recovery?.length ? <details><summary>Spreadsheet recovery evidence</summary><ol>
+      {detail.sheet_recovery.map((entry, index) => {
+        const sheetNumber = entry.sheet_index ?? entry.page_number ?? index + 1;
+        const summaryParts = [
+          entry.rows_inspected != null ? `${count(entry.rows_inspected)} rows inspected` : null,
+          entry.last_row != null ? `last row ${count(entry.last_row)}` : null,
+          entry.items_found != null ? `${count(entry.items_found)} items found` : null,
+          entry.columns_truncated ? "columns truncated" : null,
+        ].filter(Boolean).join(" · ");
+        return <li key={sheetNumber}>
+          <strong>Sheet {sheetNumber}{entry.sheet_name ? ` (${entry.sheet_name})` : ""} · {labelOf(entry.status)}</strong>
+          {summaryParts ? <p>{summaryParts}</p> : null}
+          {entry.reason ? <p>{entry.reason}</p> : null}
+          {entry.text ? <p>{entry.text}</p> : null}
+        </li>;
+      })}
+    </ol></details> : null}
     <div className="scan-actions">
       {original ? <a className="button" href={`/backend/attachments/${encodeURIComponent(file.id)}/original`}>Download protected original</a> : null}
       {parent ? <a className="text-link" href={parent} target="_blank" rel="noreferrer">Open parent notice</a> : null}
@@ -199,32 +225,45 @@ export function AttachmentMonitor() {
   }
 
   return <Panel title="Linked procurement files">
-    <div className="scan-actions">{actions.map(([action, label]) => <button key={action} className="button" type="button"
-      disabled={busy || !snapshot} onClick={() => void act(action)}>{label}</button>)}
-      {error ? <button className="button" type="button" onClick={() => setRevision((value) => value + 1)}>Refresh status</button> : null}</div>
-    {error ? <p role="alert">{error}</p> : null}
-    {notice ? <p role="status">{notice}</p> : null}
-    {snapshot ? <>
-      <dl className="scan-facts">{totals.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{count(snapshot.summary[key])}</dd></div>)}</dl>
-      {snapshot.total ? <>
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Linked procurement files">
-          <table aria-label="Attachment queue"><thead><tr><th scope="col">Document</th><th scope="col">Outcome</th><th scope="col">Evidence</th></tr></thead>
-            <tbody>{snapshot.items.map((file) => {
-              const url = safeSource(file.url);
-              return <tr key={file.id}><th scope="row">{file.reference || file.host}<div>{labelOf(file.role || file.kind || "document")}</div>
-                {url ? <a href={url} target="_blank" rel="noreferrer">Open official source</a> : null}</th>
-                <td>{labelOf(file.outcome || file.state)}{file.review_reason ? <div>{labelOf(file.review_reason)}</div> : null}
-                  {file.retry_eligible ? <div>Eligible for retry</div> : null}</td>
-                <td><AttachmentInspection file={file} onChanged={() => setRevision((value) => value + 1)} /></td></tr>;
-            })}</tbody>
-          </table>
+    <div className="panel-body">
+      <div className="attachment-toolbar">{actions.map(([action, label]) => <button key={action} className="button" type="button"
+        disabled={busy || !snapshot} onClick={() => void act(action)}>{label}</button>)}
+        {error ? <button className="button" type="button" onClick={() => setRevision((value) => value + 1)}>Refresh status</button> : null}</div>
+      {error ? <p className="panel-note" role="alert">{error}</p> : null}
+      {notice ? <p className="panel-note" role="status">{notice}</p> : null}
+      {snapshot ? <div className="attachment-stats-wrap">
+        <dl className="attachment-headline-stats">
+          {headlineTotals.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{count(snapshot.summary[key])}</dd></div>)}
+        </dl>
+        <div className="attachment-detail-section">
+          <span className="attachment-detail-label">Detailed pipeline breakdown</span>
+          <dl className="attachment-detail-stats">
+            {detailTotals.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{count(snapshot.summary[key])}</dd></div>)}
+          </dl>
         </div>
-        <div className="scan-actions">
+      </div> : !error ? <p className="panel-note">Reading attachment queue…</p> : null}
+      {snapshot && !snapshot.total ? <p className="panel-note">No linked files inventoried.</p> : null}
+    </div>
+    {snapshot && snapshot.total ? <>
+      <div className="table-scroll panel-table-wrap" tabIndex={0} role="region" aria-label="Linked procurement files">
+        <table aria-label="Attachment queue"><thead><tr><th scope="col">Document</th><th scope="col">Outcome</th><th scope="col">Evidence</th></tr></thead>
+          <tbody>{snapshot.items.map((file) => {
+            const url = safeSource(file.url);
+            return <tr key={file.id}><th scope="row">{file.reference || file.host}<div>{labelOf(file.role || file.kind || "document")}</div>
+              {url ? <a href={url} target="_blank" rel="noreferrer">Open official source</a> : null}</th>
+              <td>{labelOf(file.outcome || file.state)}{file.review_reason ? <div>{labelOf(file.review_reason)}{file.review_disposition ? ` · ${labelOf(file.review_disposition)}` : ""}</div> : null}
+                {file.retry_eligible ? <div>Eligible for retry</div> : null}</td>
+              <td><AttachmentInspection file={file} onChanged={() => setRevision((value) => value + 1)} /></td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <div className="table-pagination">
+        <span>{offset + 1}–{offset + snapshot.items.length} of {count(snapshot.total)}</span>
+        <div>
           <button className="button" type="button" disabled={offset === 0} onClick={() => setOffset((value) => value - pageSize)}>Previous files</button>
-          <span>{offset + 1}–{offset + snapshot.items.length} of {count(snapshot.total)}</span>
           <button className="button" type="button" disabled={offset + pageSize >= snapshot.total} onClick={() => setOffset((value) => value + pageSize)}>Next files</button>
         </div>
-      </> : <p>No linked files inventoried.</p>}
-    </> : !error ? <p>Reading attachment queue…</p> : null}
+      </div>
+    </> : null}
   </Panel>;
 }

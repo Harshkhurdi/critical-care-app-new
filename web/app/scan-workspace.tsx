@@ -1,6 +1,7 @@
 import { Activity, ArrowUpRight, Copy, Download, Layers3, Pause, Play, Radar, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Empty, Panel, TextLink, count, labelOf, safeSource, statusTone, type Source } from "./dashboard-ui";
+import "./tender-visibility.css";
 
 type ChangedReference = { key: string; reference: string };
 type PageDrift = {
@@ -230,18 +231,28 @@ function ScanSummary({ scan, observedAt }: { scan: Scan; observedAt: string | nu
         {scan.pages_total > 0 ? <progress aria-label="Planned listing pages completed" value={scan.pages_completed} max={scan.pages_total} /> : null}
         <p>Progress covers queued listing pages. Check the source registry for access and coverage limits.</p>
       </div>
-      <dl className="scan-facts scan-summary-facts">
-        <div><dt>Sources completed</dt><dd>{count(completed)}</dd></div>
-        <div><dt>Sources incomplete</dt><dd>{count(incomplete)}</dd></div>
-        <div><dt>Sources outside this plan</dt><dd>{count(scan.sources.length - planned.length)}</dd></div>
-        <div><dt>CAPTCHA-blocked sources</dt><dd>{count(blocked)}</dd></div>
-        <div><dt>Rate-limited sources</dt><dd>{count(cooldown)}</dd></div>
-        <div><dt>Candidate observations</dt><dd>{count(candidates)}</dd></div>
-        {pageRows ? ["pending", "running", "paused", "failed", "deferred"].map((status) => (
-          <div key={status}><dt>{labelOf(status)} page jobs</dt><dd>{count(pageRows.filter((page) => page.status === status).length)}</dd></div>
-        )) : null}
-        {scan.retryable_pages != null ? <div><dt>Retry-eligible pages</dt><dd>{count(scan.retryable_pages)}</dd></div> : null}
-      </dl>
+      <div className="scan-summary-group">
+        <span className="scan-summary-group-label">Source outcomes</span>
+        <dl className="scan-summary-primary">
+          <div><dt>Sources completed</dt><dd>{count(completed)}</dd></div>
+          <div><dt>Sources incomplete</dt><dd>{count(incomplete)}</dd></div>
+          <div><dt>Sources outside this plan</dt><dd>{count(scan.sources.length - planned.length)}</dd></div>
+          <div><dt>CAPTCHA-blocked sources</dt><dd>{count(blocked)}</dd></div>
+          <div><dt>Rate-limited sources</dt><dd>{count(cooldown)}</dd></div>
+          <div><dt>Candidate observations</dt><dd>{count(candidates)}</dd></div>
+        </dl>
+      </div>
+      {pageRows || scan.retryable_pages != null ? (
+        <div className="scan-summary-group">
+          <span className="scan-summary-group-label">Page queue status</span>
+          <dl className="scan-summary-secondary">
+            {pageRows ? ["pending", "running", "paused", "failed", "deferred"].map((status) => (
+              <div key={status}><dt>{labelOf(status)} page jobs</dt><dd>{count(pageRows.filter((page) => page.status === status).length)}</dd></div>
+            )) : null}
+            {scan.retryable_pages != null ? <div><dt>Retry-eligible pages</dt><dd>{count(scan.retryable_pages)}</dd></div> : null}
+          </dl>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -253,7 +264,10 @@ function RetryPreview({ workspace, onClose }: { workspace: Workspace; onClose: (
   const blocked = workspace.busy || Boolean(workspace.loadError) || !workspace.scan?.can_retry || !eligible.length;
   return (
     <dialog ref={dialog} className="tender-dialog scan-dialog" onCancel={onClose} aria-labelledby="scan-retry-title">
-      <h2 id="scan-retry-title">Retry eligible incomplete sources</h2>
+      <header>
+        <h2 id="scan-retry-title">Retry eligible incomplete sources</h2>
+        <button className="icon-button" type="button" aria-label="Close retry preview" onClick={onClose}><X size={18} aria-hidden /></button>
+      </header>
       <p>Only eligible failed pages are queued. Completed checkpoints are kept.</p>
       {eligible.length ? <ul className="checks">
         {eligible.map((source) => <li key={source.key}>
@@ -572,7 +586,7 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
                 </li>)}
               </ul>
             </details> : null}
-            {status === "blocked_captcha" ? <p>Open the portal to handle human verification directly. Continuation in the same browser session is unavailable.</p> : null}
+            {status === "blocked_captcha" ? <p>Open the portal to handle human verification directly. Continuation in the same browser session is unavailable; independent healthy sources continue automatically.</p> : null}
           </> : null}
           <div className="scan-actions">
             {source?.can_resume ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("resume_source", source.key)}>Resume Remaining Pages</button> : null}
@@ -666,7 +680,7 @@ export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sour
       <ScanMessages workspace={workspace} />
       <Panel title="Scan controls">
         <div className="scan-body">
-          <ul className="scan-mode-grid">
+          <ul className="scan-mode-grid-4">
             {workspace.modes.map((mode) => (
               <li key={mode.key}>
                 <button type="button" className={mode.key === "quick" ? "button scan-primary" : "button"}
@@ -676,7 +690,7 @@ export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sour
                   {mode.key === "verify" ? scanMode(mode.key) : `Start ${scanMode(mode.key)}`}
                 </button>
                 <p id={`scan-mode-${mode.key}`}>{mode.detail}</p>
-                {mode.key === "comprehensive" ? <label>Comprehensive scan region
+                {mode.key === "comprehensive" ? <label className="scan-mode-region">Comprehensive scan region
                   <select value={region} onChange={(event) => setRegion(event.target.value)} disabled={disabled || inProgress}>
                     <option value="">All configured sources</option><option value="himachal-pradesh">Himachal Pradesh</option>
                     <option value="haryana">Haryana</option><option value="uttarakhand">Uttarakhand</option>
