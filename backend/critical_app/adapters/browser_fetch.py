@@ -449,6 +449,7 @@ def fetch_rendered_page(
                     headless=True,
                     args=["--disable-dev-shm-usage", "--no-first-run"],
                 )
+                context = None
                 try:
                     context = browser.new_context(
                         **_build_context_kwargs(use_chromium_default_ua=use_chromium_default_ua),
@@ -510,6 +511,12 @@ def fetch_rendered_page(
                             except Exception:
                                 continue
                 finally:
+                    close_ctx = getattr(context, "close", None)
+                    if callable(close_ctx):
+                        try:
+                            close_ctx()
+                        except Exception:
+                            pass
                     browser.close()
         except FetchError:
             raise
@@ -639,6 +646,7 @@ def fetch_binary_via_browser(
                     headless=True,
                     args=["--disable-dev-shm-usage", "--no-first-run"],
                 )
+                context = None
                 try:
                     context = browser.new_context(
                         **_build_context_kwargs(
@@ -798,6 +806,12 @@ def fetch_binary_via_browser(
                         else:
                             raise FetchError("NETWORK_ERROR", "The browser did not receive a document response.")
                 finally:
+                    close_ctx = getattr(context, "close", None)
+                    if callable(close_ctx):
+                        try:
+                            close_ctx()
+                        except Exception:
+                            pass
                     browser.close()
         except FetchError:
             raise

@@ -165,7 +165,7 @@ export function useScanWorkspace(live: boolean) {
   }, [refresh, live]);
 
   async function submit(path: string, body: object) {
-    if (writing.current || loadError) return false;
+    if (writing.current) return false;
     writing.current = true;
     reading.current?.abort();
     reading.current = null;
@@ -269,7 +269,7 @@ function RetryPreview({ workspace, onClose }: { workspace: Workspace; onClose: (
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const eligible = workspace.scan?.sources.filter((source) => source.can_retry) ?? [];
-  const blocked = workspace.busy || Boolean(workspace.loadError) || !workspace.scan?.can_retry || !eligible.length;
+  const blocked = workspace.busy || !workspace.scan?.can_retry || !eligible.length;
   return (
     <dialog ref={dialog} className="tender-dialog scan-dialog" onCancel={onClose} aria-labelledby="scan-retry-title">
       <header>
@@ -299,7 +299,7 @@ function RetrySources({ workspace, label }: { workspace: Workspace; label: strin
   const [preview, setPreview] = useState(false);
   return (
     <>
-      <button type="button" className="button" disabled={workspace.busy || Boolean(workspace.loadError) || !workspace.scan?.can_retry} onClick={() => setPreview(true)}>
+      <button type="button" className="button" disabled={workspace.busy || !workspace.scan?.can_retry} onClick={() => setPreview(true)}>
         <RefreshCw size={15} aria-hidden />{label}
       </button>
       {preview ? <RetryPreview workspace={workspace} onClose={() => setPreview(false)} /> : null}
@@ -545,7 +545,7 @@ function SourceRecoveryRow({
   const planned = Boolean(source && source.pages_total > 0);
   const status = planned ? source?.status : registry?.status ?? source?.status;
   if (!name || !status) return null;
-  const canAct = !workspace.busy && !workspace.loadError;
+  const canAct = !workspace.busy;
   const previewOpen = Boolean(reconcileScanId && reconcileScanId === workspace.scan?.id);
   const lastSuccess = source?.pages?.flatMap((page) => page.completed_at ? [page.completed_at] : [])
     .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
@@ -862,7 +862,7 @@ export function SourceRecovery({ workspace, sources, observedSources }: {
 
 export function ScanMonitor({ workspace, sources }: { workspace: Workspace; sources: Source[] }) {
   const { scan } = workspace;
-  const disabled = workspace.busy || Boolean(workspace.loadError);
+  const disabled = workspace.busy;
   const inProgress = Boolean(scan && activeScanStatuses.includes(scan.status));
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [region, setRegion] = useState("");

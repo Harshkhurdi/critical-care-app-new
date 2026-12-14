@@ -27,6 +27,7 @@ const config: NextConfig = {
       { source: "/backend/tenders/export", destination: `${apiBase}/tenders/export` },
       { source: "/backend/tenders/search", destination: `${apiBase}/tenders/search` },
       { source: "/backend/tenders/import", destination: `${apiBase}/tenders/import` },
+      { source: "/backend/tenders/:id", destination: `${apiBase}/tenders/:id` },
       { source: "/backend/pipeline", destination: `${apiBase}/pipeline` },
       { source: "/backend/pipeline/:path*", destination: `${apiBase}/pipeline/:path*` },
       { source: "/backend/rate-contracts", destination: `${apiBase}/rate-contracts` },

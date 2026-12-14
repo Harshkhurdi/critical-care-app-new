@@ -190,6 +190,30 @@ VALID_TENDER_STATUS_FILTERS: frozenset[str] = frozenset((
     *TENDER_STATUS_VALUES,
     *REGISTER_BUCKETS,
 ))
+VALID_TENDER_SCOPES: frozenset[str] = frozenset((
+    "confirmed",
+    "target_confirmed",
+    "watchlist",
+    "recently_discovered",
+    "recently_extended",
+    "material_review",
+    "closing_24h",
+    "closing_3",
+    "closing_7",
+    "closing_14",
+))
+CATEGORY_ALIASES: dict[str, str] = {
+    "ventilators": "VENTILATORS",
+    "defibrillators": "DEFIBRILLATORS",
+    "patient_monitors": "PATIENT_MONITORS",
+    "multiparameter patient monitors": "PATIENT_MONITORS",
+    "c_arm": "C_ARM",
+    "c_arms": "C_ARM",
+    "c-arm imaging systems": "C_ARM",
+    "infusion_pumps": "INFUSION_PUMPS",
+    "pumps": "INFUSION_PUMPS",
+    "syringe and infusion pumps": "INFUSION_PUMPS",
+}
 SQL_PAGING_STATUSES: frozenset[str] = frozenset((
     "all",
     "discovered",
@@ -1158,6 +1182,77 @@ def read_tender_register(conn: Connection, *, tender_ids: list[UUID] | None = No
     return [describe_tender(row, now) for row in rows]
 
 
+def resolve_category_keys(raw: str | None) -> list[str] | None:
+    """Resolve a comma-separated list of DB category keys, labels, or UI aliases into canonical keys."""
+    if raw is None or not raw.strip():
+        return None
+    resolved: list[str] = []
+    for part in raw.split(","):
+        token = re.sub(r"\s+", " ", part.strip()).lower()
+        if not token or token not in CATEGORY_ALIASES:
+            raise ValueError(f"Unsupported category filter '{part.strip()}'.")
+        resolved.append(CATEGORY_ALIASES[token])
+    return list(dict.fromkeys(resolved))
+
+
+def _tender_matches_status(item: Tender, cleaned_status: str) -> bool:
+    if cleaned_status == "all":
+        return True
+    if cleaned_status == "discovered":
+        return "discovered" in item.buckets
+    if cleaned_status in {"active", "verified_active"}:
+        return item.primary_disposition == "verified_active"
+    if cleaned_status == "review":
+        return (item.status == "review" or item.material_review) and not item.review_under
+    return (
+        item.primary_disposition == cleaned_status
+        or item.status == cleaned_status
+        or cleaned_status in item.buckets
+    )
+
+
+def _tender_matches_category(
+    item: Tender,
+    cat_keys: list[str],
+    cleaned_status: str | None,
+    cleaned_scope: str | None,
+    resolved_region_key: str | None,
+) -> bool:
+    if cleaned_status in {"active", "verified_active"}:
+        for ck in cat_keys:
+            regions = item.verified_equipment_regions.get(ck)
+            if regions is not None and (resolved_region_key is None or resolved_region_key in regions):
+                return True
+        return False
+    if cleaned_scope in {"confirmed", "target_confirmed"}:
+        return any(ck in item.confirmed_category_keys for ck in cat_keys)
+    return any(ck in item.candidate_category_keys for ck in cat_keys)
+
+
+def _tender_matches_scope(item: Tender, cleaned_scope: str) -> bool:
+    if cleaned_scope == "confirmed":
+        return bool(item.confirmed_equipment)
+    if cleaned_scope == "target_confirmed":
+        return bool(item.target_region_confirmed)
+    if cleaned_scope == "watchlist":
+        return bool(item.watchlist_buyer)
+    if cleaned_scope == "recently_discovered":
+        return bool(item.recently_discovered)
+    if cleaned_scope == "recently_extended":
+        return bool(item.recently_extended)
+    if cleaned_scope == "material_review":
+        return bool(item.material_review)
+    if cleaned_scope == "closing_24h":
+        return bool(item.closing_24h)
+    if cleaned_scope == "closing_3":
+        return bool(item.closing_3)
+    if cleaned_scope == "closing_7":
+        return bool(item.closing_7)
+    if cleaned_scope == "closing_14":
+        return bool(item.closing_14)
+    raise ValueError(f"Unsupported scope filter: {cleaned_scope}")
+
+
 def read_tenders_page(
     conn: Connection,
     *,
@@ -1167,6 +1262,8 @@ def read_tenders_page(
     status: str | None = None,
     source: str | None = None,
     region: str | None = None,
+    category: str | None = None,
+    scope: str | None = None,
     pipeline_stage: str | None = None,
     sort: Literal["closing_at", "published_at", "title", "source"] = "closing_at",
     order: Literal["asc", "desc"] = "asc",
@@ -1175,12 +1272,25 @@ def read_tenders_page(
     cleaned_status = (status or "").strip() or None
     cleaned_source = (source or "").strip() or None
     cleaned_region = (region or "").strip() or None
+    cleaned_scope = (scope or "").strip() or None
     cleaned_pipeline_stage = (pipeline_stage or "").strip() or None
 
     if cleaned_status is not None and cleaned_status not in VALID_TENDER_STATUS_FILTERS:
         raise ValueError(f"Unsupported status filter: {cleaned_status}")
+    if cleaned_scope is not None and cleaned_scope not in VALID_TENDER_SCOPES:
+        raise ValueError(f"Unsupported scope filter: {cleaned_scope}")
+    cat_keys = resolve_category_keys(category)
     if cleaned_pipeline_stage is not None and cleaned_pipeline_stage not in VALID_PIPELINE_STAGE_FILTERS:
         raise ValueError(f"Unsupported pipeline_stage filter: {cleaned_pipeline_stage}")
+
+    resolved_region_key: str | None = None
+    if cleaned_region is not None:
+        resolved_region_key = conn.scalar(
+            text("SELECT key FROM regions WHERE key = :region OR lower(label) = lower(:region) LIMIT 1"),
+            {"region": cleaned_region},
+        )
+        if resolved_region_key is None:
+            return TenderPage(items=[], total=0, page=page, page_size=page_size, pages=0)
 
     matched_ids: list[UUID] | None = None
     if cleaned_q is not None:
@@ -1196,12 +1306,16 @@ def read_tenders_page(
     if cleaned_source is not None:
         clauses.append("(s.key = :source OR lower(s.name) = lower(:source))")
         params["source"] = cleaned_source
-    if cleaned_region is not None:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM current_tender_regions tr JOIN regions r ON r.key = tr.region_key "
-            "WHERE tr.tender_id = t.id AND (tr.region_key = :region OR lower(r.label) = lower(:region)))"
+    if resolved_region_key is not None:
+        region_table = (
+            "verified_equipment_destinations"
+            if cleaned_status in {"active", "verified_active"}
+            else "current_tender_regions"
         )
-        params["region"] = cleaned_region
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM {region_table} tr WHERE tr.tender_id = t.id AND tr.region_key = :region_key)"
+        )
+        params["region_key"] = resolved_region_key
     if cleaned_pipeline_stage == "active_pipeline":
         clauses.append("bt.pipeline_stage IN ('shortlisted', 'preparing_docs', 'submitted')")
     elif cleaned_pipeline_stage is not None:
@@ -1218,7 +1332,7 @@ def read_tenders_page(
 
     base_joins = "FROM tenders t JOIN sources s ON s.key = t.source_key LEFT JOIN tender_bid_tracking bt ON bt.tender_id = t.id"
     offset = (page - 1) * page_size
-    if cleaned_status is None or cleaned_status in SQL_PAGING_STATUSES:
+    if (cleaned_status is None or cleaned_status in SQL_PAGING_STATUSES) and cat_keys is None and cleaned_scope is None:
         joins = base_joins
         if cleaned_status == "discovered":
             clauses.append("t.review_state <> 'excluded'")
@@ -1243,10 +1357,14 @@ def read_tenders_page(
         items = read_tender_register(conn, tender_ids=page_ids)
         return TenderPage(items=items, total=total, page=page, page_size=page_size, pages=pages)
 
-    # Computed disposition/status filter: apply SQL pre-filters & ordering first so only
+    # Computed disposition/status/category/scope filter: apply SQL pre-filters & ordering first so only
     # candidate tenders matching q/source/region/pipeline_stage are enriched before slicing the requested page.
-    if cleaned_status != "excluded":
+    if cleaned_status == "excluded":
+        clauses.append("t.review_state = 'excluded'")
+    else:
         clauses.append("t.review_state <> 'excluded'")
+    if cleaned_status in {"active", "verified_active"}:
+        clauses.append("EXISTS (SELECT 1 FROM active_tenders a WHERE a.id = t.id) AND s.status <> 'disabled'")
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     candidate_ids = list(
         conn.execute(
@@ -1257,9 +1375,9 @@ def read_tenders_page(
     candidates = read_tender_register(conn, tender_ids=candidate_ids)
     filtered = [
         item for item in candidates
-        if item.primary_disposition == cleaned_status
-        or item.status == cleaned_status
-        or cleaned_status in item.buckets
+        if (cleaned_status is None or _tender_matches_status(item, cleaned_status))
+        and (cat_keys is None or _tender_matches_category(item, cat_keys, cleaned_status, cleaned_scope, resolved_region_key))
+        and (cleaned_scope is None or _tender_matches_scope(item, cleaned_scope))
     ]
     total = len(filtered)
     pages = (total + page_size - 1) // page_size if total > 0 else 0

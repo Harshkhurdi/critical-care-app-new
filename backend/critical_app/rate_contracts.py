@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from critical_app.adapters import hmscl_catalogue
 from critical_app.adapters.types import FetchError
 from critical_app.database import database_engine
+from critical_app.readiness import schema_ready
 
 router = APIRouter(prefix="/rate-contracts")
 IST = ZoneInfo("Asia/Kolkata")
@@ -271,7 +272,11 @@ def list_rate_contracts(
         with database_engine().connect() as conn:
             with conn.begin():
                 conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(conn):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
                 return read_rate_contracts(conn, q=q, vendor=vendor, validity=validity, page=page, page_size=page_size)
+    except HTTPException:
+        raise
     except (ValueError, psycopg.Error, SQLAlchemyError):
         raise HTTPException(503, "Rate-contract storage is unavailable. Check database readiness.") from None
 
@@ -312,12 +317,16 @@ def refresh_rate_contracts(request: Request) -> RateContractRefreshResponse:
     fetched_at = datetime.now(timezone.utc)
     try:
         with database_engine().begin() as conn:
+            if not schema_ready(conn):
+                raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
             count = persist_rate_contracts(conn, snapshot.entries, fetched_at)
             effective_last = (
                 fetched_at
                 if count > 0
                 else conn.scalar(text("SELECT max(fetched_at) FROM hmscl_rate_contracts"))
             )
+    except HTTPException:
+        raise
     except (ValueError, psycopg.Error, SQLAlchemyError):
         raise HTTPException(503, "Rate-contract storage is unavailable. Check database readiness.") from None
 

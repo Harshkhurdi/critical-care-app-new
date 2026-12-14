@@ -13,6 +13,7 @@ import type {
   PipelineSummary,
   RateContractsRefreshResponse,
   RateContractsResponse,
+  Tender,
   TenderPipelinePatch,
   TenderPipelineRecord,
   TendersQueryParams,
@@ -37,6 +38,7 @@ export async function fetchJson<T>(
   const { timeoutMs, signal: externalSignal, ...rest } = init;
   const controller = new AbortController();
   let timer: number | undefined;
+  let timedOut = false;
 
   const onExternalAbort = () => controller.abort(externalSignal?.reason);
   if (externalSignal) {
@@ -47,7 +49,10 @@ export async function fetchJson<T>(
     }
   }
   if (timeoutMs && timeoutMs > 0) {
-    timer = window.setTimeout(() => controller.abort("timeout"), timeoutMs);
+    timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort("timeout");
+    }, timeoutMs);
   }
 
   try {
@@ -73,6 +78,11 @@ export async function fetchJson<T>(
       throw new ApiError(detail, response.status, path);
     }
     return payload as T;
+  } catch (error) {
+    if (timedOut && !externalSignal?.aborted) {
+      throw new ApiError(`Request to ${path} timed out.`, 504, path);
+    }
+    throw error;
   } finally {
     if (timer !== undefined) window.clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
@@ -170,6 +180,8 @@ export async function fetchPaginatedTenders(
   if (params.status) search.set("status", params.status);
   if (params.source) search.set("source", params.source);
   if (params.region) search.set("region", params.region);
+  if (params.category) search.set("category", params.category);
+  if (params.scope) search.set("scope", params.scope);
   if (params.pipeline_stage) search.set("pipeline_stage", params.pipeline_stage);
   if (params.sort) search.set("sort", params.sort);
   if (params.order) search.set("order", params.order);
@@ -182,6 +194,17 @@ export async function fetchPaginatedTenders(
     throw new ApiError("Invalid paginated tenders response.", 502, "/backend/tenders");
   }
   return data;
+}
+
+export async function fetchTenderById(tenderId: string, signal?: AbortSignal): Promise<Tender> {
+  const tender = await fetchJson<Tender>(`/backend/tenders/${encodeURIComponent(tenderId)}`, {
+    signal,
+    timeoutMs: 8500,
+  });
+  if (!tender || typeof tender.id !== "string" || !Array.isArray(tender.buckets)) {
+    throw new ApiError("Invalid tender record response.", 502, `/backend/tenders/${tenderId}`);
+  }
+  return tender;
 }
 
 export async function fetchTenderPipeline(

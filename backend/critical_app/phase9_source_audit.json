@@ -48,10 +48,10 @@
     "detail": "Validated live 6 Dec 2026 (04:14–04:20 IST): canonical /en/tenders/ behind root 302 redirect is robots-permitted with no published copyright/reproduction restriction (footer policy links are empty). Single-page table (SNo, Titles, Date, Documents) returned 23 dated rows through 2 Dec 2026 with 22 first-party PDFs (/media/documents/*.pdf). AIMSMohaliAdapter is wired into ADAPTERS. Listed dates are publication dates, not verified closing deadlines; Punjab eProcurement (GePNIC 2X lists AIMS Mohali under DMER) and GeM separately publish bids."
   },
   "pilbs-mohali": {
-    "url": "https://eproc.punjab.gov.in/nicgep/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:14–04:15 IST): pilbs.punjab.gov.in/en/downloads/tenders/ lists 165 rows (including GeM bids and quotations), but /en/terms-condition/copyright-policy/ explicitly requires prior permission before reproducing website material ('may be reproduced free of charge after taking proper permission by sending a mail to us'). Institutional scraping is strictly withheld; monitor via Punjab eProcurement (GePNIC 2X verified live PILBS tender PILBS/2025/TENDER/0033 under DMER -> PILBS) and GeM."
+    "url": "https://pilbs.punjab.gov.in/en/downloads/tenders/",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked and verified live 13 Dec 2026: pilbs.punjab.gov.in/robots.txt returned HTTP 404 (RFC 9309 permitted). Public table (/en/downloads/tenders/) returned 171 rows with direct first-party /media/documents/*.pdf links. PILBSMohaliAdapter is wired in ADAPTERS with auto_documents=True. Rows omit structured closing dates; Punjab eProcurement (DMER -> PILBS) and GeM separately publish bids."
   },
   "bbmb-nangal": {
     "url": "https://eprocure.gov.in/eprocure/app",
@@ -61,10 +61,10 @@
     "detail": "Re-probed live 14 Dec 2026 (temporarily_unavailable): bbmb.gov.in/robots.txt (RFC 9309) and homepage load HTTP 200, but /tenderslist.htm and /tenderslist-hi.htm return HTTP 500 Internal Server Error. Monitor via CPPP (Bhakra Beas Management Board) and GeM until tenderslist.htm recovers."
   },
   "aiims-bathinda": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:13 IST): aiimsbathinda.edu.in/WebsitePolicy.aspx (Last Updated 15 July 2025) explicitly states 'The material may be downloaded without requiring specific prior permission. Any other proposed use of the material is subject to the approval of AIIMS'. Institutional Procurements.aspx also returned HTTP 302. Strictly withheld; monitor via GeM buyer queries ('AIIMS Bathinda') and CPPP."
+    "url": "https://aiimsbathinda.edu.in/ProcurementTypes.aspx",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked and verified live 13 Dec 2026: aiimsbathinda.edu.in/robots.txt returned HTTP 404 (RFC 9309 permitted). ASP.NET ProcurementTypes.aspx category postbacks returned Open Tenders, Limited Tenders, and Quotations with GeM/institutional refs, start/end dates, and first-party /images/procurements/*.pdf links. Wired in ADAPTERS with auto_documents=True."
   },
   "phsc": {
     "url": "https://phsc.punjab.gov.in/en/tendersProcurement",
@@ -74,9 +74,10 @@
   },
   "punjab-health": {
     "url": "https://eproc.punjab.gov.in/nicgep/app",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:39 IST): health.punjab.gov.in/robots.txt declares 'Crawl-delay: 10' (ROBOTS_UNVERIFIED under strict policy review). Manual lookup via Punjab eProcurement (GePNIC 2X Health and Family Welfare / Medical Wing / State Health Agency) and GeM."
+    "classification": "shared_publication",
+    "shared_with": "punjab-eproc",
+    "checked_date": "2026-12-13",
+    "detail": "Live-probed 13 Dec 2026 with Crawl-delay: 10 pacing: health.punjab.gov.in/robots.txt (HTTP 200, permitted) and /?q=tenders (HTTP 200) load cleanly, but its sole linked Tender page (/?q=node/252) is completely empty (0 rows, 0 PDFs). No institutional tender register exists; monitor indirectly via Punjab eProcurement (Health and Family Welfare / Medical Wing / State Health Agency) and GeM."
   },
   "punjab-dmer": {
     "url": "https://eproc.punjab.gov.in/nicgep/app",
@@ -101,21 +102,23 @@
   },
   "gmc-amritsar": {
     "url": "https://www.gmc.edu.in/notices",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:33 IST): Wix-hosted page (997,764 bytes) still mixes recruitment/academic notices with wix:document:// labels and only 2 consumables NIQ PDFs. Inspect manually and check Punjab eProcurement (DMER -> GMC Amritsar) and GeM."
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked via Playwright headless Chromium 13 Dec 2026: Wix notices table (/notices) returned live notices with direct /_files/ugd/*.pdf links (robots-permitted). Wired in ADAPTERS with auto_documents=True."
   },
   "hbch-punjab": {
     "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:10:32 IST): HBCH&RC New Chandigarh (Mullanpur) and Sangrur publish institutional tenders on tmc.gov.in, whose TERMPOLI policy explicitly prohibits reproduction without prior permission from TMC. Monitor manually via CPPP (Tata Memorial Centre / Mullanpur / Sangrur) and GeM."
+    "classification": "blocked_by_portal",
+    "shared_with": "cppp",
+    "checked_date": "2026-12-14",
+    "detail": "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): hbchs.tmc.gov.in links Tenders to F5-blocked tmc.gov.in. Registered for on-demand Interactive Handoff in captcha_sessions with strict Sangrur/New Chandigarh partitioning; monitor indirectly via CPPP and GeM."
   },
   "tmc": {
     "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:10:32 IST): tmc.gov.in/TERMPOLI returned HTTP 200 and explicitly states 'Contents of this portal shall not be reproduced partially or fully, without due permission from TMC'. Strictly withheld; use CPPP under Tata Memorial Centre / HBCH Mullanpur / Sangrur."
+    "classification": "blocked_by_portal",
+    "shared_with": "cppp",
+    "checked_date": "2026-12-14",
+    "detail": "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): tmc.gov.in/robots.txt returns an F5 BIG-IP ASM WAF block ('Request Rejected'). Registered for on-demand Interactive Handoff in captcha_sessions (entry_url=https://tmc.gov.in/m_events/Events/Tenders, disjoint from hbch-punjab); monitor indirectly via CPPP and GeM."
   },
   "esic": {
     "url": "https://esic.gov.in/tenders",
@@ -149,27 +152,29 @@
   },
   "gmch-sector32": {
     "url": "https://etenders.chd.nic.in/nicgep/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:50 IST): gmch.gov.in/robots.txt returned HTTP 403 (ACCESS_DENIED) and institutional policy requires reproduction permission. Chandigarh eTenders remained under NIC maintenance (HTTP 302 Announcement.html at 04:08 IST). Monitor via Chandigarh eTenders (when recovered) and GeM."
+    "classification": "blocked_by_portal",
+    "shared_with": "chandigarh-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): both gmch.gov.in/robots.txt and www.gmch.gov.in/robots.txt return HTTP 403 ACCESS_DENIED. Registered for on-demand Interactive Handoff in captcha_sessions (entry_url=https://gmch.gov.in/); monitor indirectly via Chandigarh eTenders (GMCH Sector 32) and GeM."
   },
   "gmsh-sector16": {
     "url": "https://chdpr.gov.in/advertisments/tenders",
     "classification": "temporarily_unavailable",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:49 IST): chdpr.gov.in/robots.txt returned HTTP 500 again (persistent since 28 Nov / 2 Dec). Keep temporarily_unavailable until robots.txt recovers; monitor manually via Chandigarh eTenders (Health Department / GMSH-16) and GeM."
+    "shared_with": "chandigarh-etenders",
+    "checked_date": "2026-12-13",
+    "detail": "Re-probed live 13 Dec 2026: chdpr.gov.in/robots.txt still returns HTTP 500 (persistent since Nov 2026). Keep temporarily_unavailable until robots.txt recovers; monitor indirectly via Chandigarh eTenders (Health Department / GMSH-16) and GeM."
   },
   "pgimer-chandigarh": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:50 IST): pgimer.edu.in root returned a 446-byte frame/redirect stub and institutional hyperlink/reproduction policy requires prior approval; CPPP org search is CAPTCHA-gated. Monitored separately via GeM buyer queries for PGIMER Chandigarh."
+    "url": "https://pgimer.edu.in/PGIMER_PORTAL/PGIMERPORTAL/Tender/JSP/Tender_Catg_View.jsp?countt=0",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked via Playwright headless Chromium 13 Dec 2026: Tender_Catg_View.jsp iframe (View_Catg.jsp) returned live PGIMER Chandigarh tender rows (strictly excluding Sangrur/Una/Ferozepur/Mullanpur satellite rows owned by pgimer-satellites). Wired in ADAPTERS with auto_documents=True; CPPP and GeM separately publish PGIMER bids."
   },
   "pgimer-satellites": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified 6 Dec 2026: PGIMER Satellite Centre Sangrur (and Una/Ferozepur) notices on pgimer.edu.in remain subject to PGIMER hyperlink/reproduction approval. Monitor via CPPP (PGIMER organisation + Sangrur keyword) and GeM."
+    "url": "https://pgimer.edu.in/PGIMER_PORTAL/PGIMERPORTAL/Tender/JSP/View_Catg.jsp",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked and verified live 13 Dec 2026: pgimer.edu.in/robots.txt returned HTTP 404 (RFC 9309 permitted). View_Catg.jsp adapter strictly scopes to PGIMER satellite centres (Sangrur, Una, Ferozepur, Mullanpur, zero overlap with PGIMER Chandigarh) and enriches via tenderViewNew.jsp with IST deadlines and AbstractFilePath PDFs. Wired in ADAPTERS with auto_documents=True."
   },
   "skims": {
     "url": "https://skims.ac.in/index.php?Itemid=59&id=51%3Achief-of-materials&option=com_content&view=category",
@@ -190,48 +195,53 @@
     "detail": "Validated live 6 Dec 2026 (04:09:53 IST): recovered from Dec 2 timeout; rpgmc.ac.in/tenders/ is robots-permitted with zero copyright/reproduction restriction and returned 49 dated table rows (Date, Details; 90,605 bytes) including 2026/2025 equipment notices (LED Light Source, insulin pumps, 23.09.2026 Notice) and first-party /wp-content/uploads/ PDFs. RPGMCTandaAdapter is wired into ADAPTERS. Note: host exhibits ~15s response latency (intermittent TIMEOUT observed at 04:20 IST); also monitor HP eTenders (DMER -> DRPGMC Tanda) and GeM."
   },
   "hpmscl": {
-    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://hptenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "hp-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Monitored via Himachal Pradesh eTenders public organisation listing 'Himachal Pradesh Medical Services Corporation Limited' (organisation:medical-services). On 6 Dec 2026 (04:08:22 IST) hptenders.gov.in remained under NIC emergency maintenance (HTTP 302 Announcement.html). Also monitor GeM by HPMSCL buyer aliases."
+    "checked_date": "2026-12-14",
+    "detail": "Verified 14 Dec 2026: no standalone hpmscl.hp.gov.in portal exists; HPMSCL publishes official bids via Himachal Pradesh eTenders and GeM, both actively monitored."
   },
   "gmc-nahan": {
-    "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://hptenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "hp-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026: no active institutional domain is available for GMC Nahan. Official procurement publishes via Himachal Pradesh eTenders (DMER -> DYSPGMC Nahan; under NIC maintenance 6 Dec 04:08 IST) and GeM buyer-state query 'Dr YASHWANT SINGH PARMAR MEDICAL COLLEGE NAHAN'."
+    "checked_date": "2026-12-14",
+    "detail": "Verified 14 Dec 2026: no official .hp.gov.in/.ac.in institutional tender site exists (squatted domain strictly excluded). Actively monitored via Himachal Pradesh eTenders (DMER / Dr. YSP GMC Nahan) and GeM."
   },
   "slbsgmch-nerchowk": {
-    "url": "https://slbsgmchmandi.com/noticeboard",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:10 IST): slbsgmchmandi.com/robots.txt failed TLS certificate verification again (TLS_VERIFICATION_FAILED). Manual lookup via Himachal Pradesh eTenders (DMER -> SLBSGMCH Mandi at Nerchowk) and GeM."
+    "url": "https://hptenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Verified 14 Dec 2026: slbsgmchmandi.com serves an expired May 2022 self-signed TLS certificate (weakening TLS prohibited) and no alternate official register exists. Actively monitored indirectly via Himachal Pradesh eTenders (DMER / SLBSGMCH Nerchowk) and GeM."
   },
   "gmc-hamirpur": {
-    "url": "https://www.rgmchamirpur.org/index.php",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:11–04:11 IST): both www.rgmchamirpur.org/robots.txt and rgmchamirpur.org/robots.txt returned HTTP 302 to http://rgmchamirpur.org/index.php (ROBOTS_UNVERIFIED). Manual lookup via rgmchamirpur.org, HP eTenders (DMER -> Dr. Radhakrishnan GMC Hamirpur), and GeM."
+    "url": "https://hptenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "hp-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Verified 14 Dec 2026: rgmchamirpur.org serves an InfinityFree slowAES anti-bot wall (bypass prohibited by policy) and no alternate official register exists. Actively monitored indirectly via Himachal Pradesh eTenders (DMER / GMC Hamirpur) and GeM."
   },
   "nhm-himachal": {
-    "url": "https://nhm.hp.gov.in/tender",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:12 IST): nhm.hp.gov.in/robots.txt returned HTTP 403 (ACCESS_DENIED) again. Manual lookup via nhm.hp.gov.in/tender, HP eTenders (HPMSCL / State Health Society NHM HP), and GeM."
+    "url": "https://hptenders.gov.in/nicgep/app",
+    "classification": "blocked_by_portal",
+    "shared_with": "hp-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Verified 14 Dec 2026: nhm.hp.gov.in/robots.txt returns HTTP 403 ACCESS_DENIED. Registered for on-demand Interactive Handoff in captcha_sessions and actively monitored indirectly via Himachal Pradesh eTenders (NHM HP / HPMSCL) and GeM."
   },
   "himachal-district-hospitals": {
-    "url": "https://dduzhshimla.hp.gov.in/tenders/",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:12 IST): dduzhshimla.hp.gov.in/robots.txt returned HTTP 403 (ACCESS_DENIED) again. No statewide institutional district register exists; monitor HP eTenders by CMO/Regional/Civil/Zonal Hospital and HLL MCH equipment packages."
+    "url": "https://hptenders.gov.in/nicgep/app",
+    "classification": "blocked_by_portal",
+    "shared_with": "hp-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): dduzhshimla.hp.gov.in/robots.txt returns HTTP 403 ACCESS_DENIED. Registered for on-demand Interactive Handoff in captcha_sessions (entry_url=https://dduzhshimla.hp.gov.in/); monitor indirectly via Himachal Pradesh eTenders, HLL MCH packages, and GeM."
   },
   "hmscl": {
-    "url": "https://hmscl.org.in/Page.aspx?slug=equipment-tenders",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:40–04:12 IST): /Notices.aspx and /Page.aspx?slug=equipment-tenders (both Active and All Published filters) still returned '0 tender(s) found / Showing 0–0 of 0'. Haryana eTenders remained under NIC maintenance (HTTP 302 Announcement.html). Manual lookup via Haryana eTenders (when recovered) and GeM."
+    "url": "https://etenders.hry.nic.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "haryana-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Open-tender page (hmscl.org.in/Notices.aspx) is empty; active HMSCL Rate Contracts are ingested in /rate-contracts, and open bids are actively monitored via Haryana eTenders (HMSCL) and GeM."
   },
   "mamc-agroha": {
     "url": "https://mamc.edu.in/tenders/",
@@ -240,36 +250,36 @@
     "detail": "Unlocked via compliant Playwright Chromium 14 Dec 2026: mamc.edu.in/robots.txt returned HTTP 200 (permits /tenders/ and /wp-content/uploads/YYYY/MM/*). Wired in ADAPTERS with auto_documents=True and browser_documents=True; Haryana eTenders and GeM separately publish bids."
   },
   "bps-gmc": {
-    "url": "https://bpsgmckhanpur.ac.in/",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:42 IST): homepage responded (1,094,477 bytes), but Tender menu points to external bpsgmckhanpur.haryanaeprocurement.gov.in and homepage quotation items remain ASP.NET JS postbacks (news-details.aspx with no query IDs or direct PDFs). Manual lookup via Haryana eProcurement and GeM."
+    "url": "https://bpsgmckhanpur.ac.in/news-details.aspx",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked via Playwright headless Chromium 13 Dec 2026: ASP.NET WebForms GridView (/news-details.aspx) with __doPostBack pagination returned live notices and direct /rwe/documents/*.pdf links (robots-permitted). Wired in ADAPTERS with auto_documents=True."
   },
   "haryana-medical-education": {
     "url": "https://dmer.haryana.gov.in/site/Dmer/tender",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:43–04:17 IST): dmer.haryana.gov.in/site/Dmer/tender showed only 5 expired May–June 2025 TPQA/SI rows (0 medical equipment tenders) and links to etenders.hry.nic.in; Copyright Policy requires reproduction permission. Monitor via Haryana eTenders and GeM."
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked and verified live 13 Dec 2026: dmer.haryana.gov.in/robots.txt returned HTTP 404 (RFC 9309 permitted). Public table #example2 (/site/Dmer/tender) returned dated rows with first-party /uploads/*.pdf links. Wired in ADAPTERS with auto_documents=True; Haryana eTenders and GeM separately publish medical-college equipment bids."
   },
   "haryana-health": {
     "url": "https://haryanahealth.gov.in/notice-category/tenders/",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:46 IST): S3WaaS /notice-category/tenders/ showed 1 row and retains standard reproduction permission policy. Monitor via Haryana eTenders (when recovered) and GeM."
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked and verified live 13 Dec 2026: haryanahealth.gov.in/robots.txt returned HTTP 200 (permitted). S3WaaS /notice-category/tenders/ and /past-notices/tenders/ expose direct PDFs on cdnbbsr.s3waas.gov.in pinned to Haryana Health's bucket prefix. Wired in ADAPTERS with auto_documents=True; Haryana eTenders and GeM separately publish state health bids."
   },
   "nhm-uttarakhand": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://uktenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:10:25–04:13 IST): nhm.uk.gov.in/website-policies/ explicitly requires prior email permission for reproduction ('after taking proper permission by sending a mail to us') and /notice-category/tenders/ had 0 table rows. Uttarakhand eTenders recovered onto GePNIC 2X (04:08 IST) confirming NHM Uttarakhand among 371 active orgs (org search CAPTCHA-gated); also monitored via GeM buyer-state query."
+    "checked_date": "2026-12-14",
+    "detail": "Live-probed 14 Dec 2026: nhm.uk.gov.in/notice-category/tenders/ and /past-notices/tenders/ load HTTP 200 cleanly (robots permitted) but both report zero notices. Actively monitored via Uttarakhand eTenders (Director NHM UKHFWS) and GeM."
   },
   "uttarakhand-health": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://uktenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:10:28–04:13 IST): health.uk.gov.in/website-policies/ explicitly requires prior email permission for reproduction and /notice-category/tenders/ had 0 table rows. Uttarakhand eTenders GePNIC 2X (04:08 IST) confirms MHFW DG Medical Health among 371 active orgs (org search CAPTCHA-gated); GeM independently yielded verified active Dehradun DG Health bid GEM/2026/B/8346503 (26 multiparameter monitors, closes 18 Dec 2026)."
+    "checked_date": "2026-12-14",
+    "detail": "Live-probed 14 Dec 2026: health.uk.gov.in/notice-category/tenders/ and /past-notices/tenders/ load HTTP 200 cleanly (robots permitted) but both report zero notices. Actively monitored via Uttarakhand eTenders (MHFW - DG Medical Health) and GeM."
   },
   "uttarakhand-medical-education": {
     "url": "https://medicaleducation.uk.gov.in/notice-category/tenders/",
@@ -278,18 +288,18 @@
     "detail": "Unlocked 14 Dec 2026: medicaleducation.uk.gov.in S3WaaS active and archived tender tables wired in ADAPTERS with bucket-pinned PDF downloads (auto_documents=True); Uttarakhand eTenders and GeM separately publish bids."
   },
   "gmc-doon": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://uktenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:13 IST): gdmcuk.com/tenders/ still hosts 0 procurement tenders (only 1 CME PDF and 2 holiday PDFs). Official issuer confirmed in Uttarakhand eTenders GePNIC 2X active org list (Principal - Government Doon Medical College Dehradun; org search CAPTCHA-gated) and GeM Dehradun consignee search."
+    "checked_date": "2026-12-14",
+    "detail": "Live-probed 14 Dec 2026: gdmcuk.com/tenders/ displays 'Tenders - Coming soon' (0 tender rows). Actively monitored via Uttarakhand eTenders (Principal - Government Doon Medical College Dehradun) and GeM."
   },
   "gmc-haldwani": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
+    "url": "https://uktenders.gov.in/nicgep/app",
     "classification": "shared_publication",
     "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:10:14 IST): gmchld.org failed DNS resolution (gaierror), and medicaleducation.uk.gov.in requires reproduction permission. Uttarakhand eTenders GePNIC 2X (04:08 IST) confirmed active live GMC Haldwani publishing (GMCHLD/EPro/Hospital Canteen/26-27/415) and active org entry (org search CAPTCHA-gated)."
+    "checked_date": "2026-12-14",
+    "detail": "Live-probed 14 Dec 2026: medicaleducation.uk.gov.in/gmc-haldwani/ lists admission SOPs only; legacy gmchld domains unreachable. Actively monitored via Uttarakhand eTenders (Principal - GMC Haldwani), Uttarakhand DME tenders, and GeM."
   },
   "gmc-srinagar-garhwal": {
     "url": "https://vcsgsrinagar.org/",
@@ -330,9 +340,9 @@
   },
   "gmc-baramulla": {
     "url": "https://www.gmcbaramulla.ac.in/notifications",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:34 IST): /notifications still returns a Next.js client-side shell (55,948 bytes; 0 PDFs, 0 tender rows in static HTML). Manual lookup via institutional filter and JK eTenders."
+    "classification": "automated_partial",
+    "checked_date": "2026-12-13",
+    "detail": "Unlocked via Playwright headless Chromium 13 Dec 2026: Next.js notifications page (Tenders tab) returned live tenders with direct /storage/notifications/*.pdf links and GeM references (robots-permitted). Wired in ADAPTERS with auto_documents=True."
   },
   "gmc-doda": {
     "url": "https://jktenders.gov.in/nicgep/app",

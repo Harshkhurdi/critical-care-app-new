@@ -156,6 +156,11 @@ const scanDate = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
 });
 
+function formatScanTimestamp(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : `${scanDate.format(parsed)} IST`;
+}
+
 export function CoverageMatrix() {
   const [matrix, setMatrix] = useState<Matrix | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -195,7 +200,7 @@ export function CoverageMatrix() {
             <span>{matrix.basis}</span>
             <span className="coverage-meta-timestamp">
               {matrix.scope_scan
-                ? `Scan started ${scanDate.format(new Date(matrix.scope_scan.started_at))} IST (${matrix.scope_scan.status}).`
+                ? `Scan started ${formatScanTimestamp(matrix.scope_scan.started_at)} (${matrix.scope_scan.status}).`
                 : "No scan has run yet."}
             </span>
           </div>
@@ -256,7 +261,7 @@ export function CoverageMatrix() {
                         {row.last_verified_status ? (
                           <p>
                             Last verified status{" "}
-                            {scanDate.format(new Date(row.last_verified_status))} IST
+                            {formatScanTimestamp(row.last_verified_status)}
                           </p>
                         ) : null}
                         <p>
@@ -302,14 +307,17 @@ export function SourceRequirements() {
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    setError(false);
     void fetch("/backend/coverage/sources", { cache: "no-store", signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error("Source coverage is unavailable.");
         return response.json() as Promise<SourceMatrix>;
       })
       .then((matrix) => {
-        setData(matrix);
-        setError(false);
+        if (!controller.signal.aborted) {
+          setData(matrix);
+          setError(false);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -488,7 +496,7 @@ export function SourceRequirements() {
                             {source.scan_scope && source.scan_started_at ? (
                               <div>
                                 {source.scan_scope.replaceAll("_", " ")} scan ·{" "}
-                                {scanDate.format(new Date(source.scan_started_at))} IST ·{" "}
+                                {formatScanTimestamp(source.scan_started_at)} ·{" "}
                                 {source.completed_pages} of {source.expected_pages} pages checked ·{" "}
                                 {source.remaining_pages} remaining
                               </div>
@@ -505,8 +513,7 @@ export function SourceRequirements() {
                                   {source.method_checks.map((check) => (
                                     <li key={check.method}>
                                       {check.method} · {check.pages_in_last_successful_scan} pages ·{" "}
-                                      {scanDate.format(new Date(check.last_successful_validation))}{" "}
-                                      IST
+                                      {formatScanTimestamp(check.last_successful_validation)}
                                     </li>
                                   ))}
                                 </ul>
@@ -569,7 +576,7 @@ export function SourceRequirements() {
                           </td>
                           <td className="cell-tabular">
                             {source.last_successful_validation
-                              ? `${scanDate.format(new Date(source.last_successful_validation))} IST`
+                              ? formatScanTimestamp(source.last_successful_validation)
                               : "No completed listing checkpoint"}
                             {source.last_error ? <div>{source.last_error}</div> : null}
                             {source.next_action ? <div>{source.next_action}</div> : null}

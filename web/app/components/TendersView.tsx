@@ -21,6 +21,7 @@ import {
   PIPELINE_STAGE_OPTIONS,
   fetchFullOverview,
   fetchPaginatedTenders,
+  fetchTenderById,
   formatCompactInr,
   formatInr,
   isAbortError,
@@ -182,6 +183,53 @@ function mapSortToServer(sort: TableSort): "closing_at" | "published_at" | "titl
   if (sort === "title") return "title";
   if (sort === "source") return "source";
   return "closing_at";
+}
+
+function isServerSortKey(sort: TableSort): boolean {
+  return sort === "deadline" || sort === "published" || sort === "title" || sort === "source";
+}
+
+function parseTimestampOrDate(value?: string | null): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function tenderSortValue(tender: Tender, key: TableSort): string | number | null {
+  if (key === "remaining") {
+    const days = daysRemaining(tender);
+    return /^-?\d+$/.test(days) ? Number(days) : null;
+  }
+  if (key === "deadline") {
+    const ts = parseTimestampOrDate(tender.deadline);
+    if (ts != null) return ts;
+    const date = deadlineDate(tender);
+    return date ? parseTimestampOrDate(`${date}T23:59:59+05:30`) : null;
+  }
+  if (key === "published") return parseTimestampOrDate(tender.published);
+  if (key === "checked") return parseTimestampOrDate(tender.checked);
+  if (key === "quantity") {
+    return typeof tender.quantity === "number" && Number.isFinite(tender.quantity)
+      ? tender.quantity
+      : null;
+  }
+  if (key === "status") {
+    return (tender.primary_disposition || tender.status || "").trim() || null;
+  }
+  const raw = tender[key];
+  if (typeof raw === "string") return raw.trim() || null;
+  return raw ?? null;
+}
+
+function compareTenderSort(left: Tender, right: Tender, sort: TenderSort): number {
+  const a = tenderSortValue(left, sort.key);
+  const b = tenderSortValue(right, sort.key);
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  const direction = sort.reverse ? -1 : 1;
+  if (typeof a === "number" && typeof b === "number") {
+    return direction * (a - b);
+  }
+  return direction * String(a).localeCompare(String(b), "en-IN", { numeric: true });
 }
 
 function useLegacyTenderSearch(query: string, exact: boolean, enabled: boolean) {
@@ -482,15 +530,21 @@ export function TendersView({
       filters.institution ||
       filters.watchlist ||
       filters.deadlineFrom ||
-      filters.deadlineTo ||
-      (!reviewOnly && (selection.category || selection.scope)),
+      filters.deadlineTo,
   );
+  const needsGlobalClientSort =
+    !hasClientOnlyRefinements &&
+    !isServerSortKey(sort.key) &&
+    (serverMode !== "enabled" || serverTotal <= 200);
+  const useClientPagingOnServer = hasClientOnlyRefinements || needsGlobalClientSort;
 
   // Query server-paginated /backend/tenders unless fallback overview.tenders already handled an unavailable endpoint
   const effectiveStatusParam = reviewOnly
     ? filters.status || "review"
     : filters.status || selection.bucket;
   const effectiveRegionParam = filters.region || (!reviewOnly ? selection.region : undefined) || undefined;
+  const effectiveCategoryParam = (!reviewOnly && selection.category) || undefined;
+  const effectiveScopeParam = (!reviewOnly && selection.scope) || undefined;
   const effectiveSourceParam = filters.source || undefined;
   const effectivePipelineStageParam: PipelineFilterStage | undefined = filters.pipelineStage || undefined;
   const effectiveServerSort = mapSortToServer(sort.key);
@@ -504,8 +558,8 @@ export function TendersView({
     setServerLoading(true);
     setServerError("");
 
-    const requestPageSize = hasClientOnlyRefinements ? Math.min(200, Math.max(pageSize * 4, 100)) : pageSize;
-    const requestPage = hasClientOnlyRefinements ? 1 : page + 1;
+    const requestPageSize = useClientPagingOnServer ? 200 : pageSize;
+    const requestPage = useClientPagingOnServer ? 1 : page + 1;
 
     void fetchPaginatedTenders(
       {
@@ -515,6 +569,8 @@ export function TendersView({
         status: effectiveStatusParam,
         source: effectiveSourceParam,
         region: effectiveRegionParam,
+        category: effectiveCategoryParam,
+        scope: effectiveScopeParam,
         pipeline_stage: effectivePipelineStageParam,
         sort: effectiveServerSort,
         order: effectiveServerOrder,
@@ -560,10 +616,12 @@ export function TendersView({
     effectiveStatusParam,
     effectiveSourceParam,
     effectiveRegionParam,
+    effectiveCategoryParam,
+    effectiveScopeParam,
     effectivePipelineStageParam,
     effectiveServerSort,
     effectiveServerOrder,
-    hasClientOnlyRefinements,
+    useClientPagingOnServer,
     serverRevision,
   ]);
 
@@ -616,20 +674,18 @@ export function TendersView({
       .sort((a, b) => a.localeCompare(b, "en-IN"));
   };
 
-  const field = (tender: Tender, key: TableSort) =>
-    key === "remaining" || key === "deadline" ? deadlineDate(tender) : tender[key];
-
   const clientFiltered = useMemo(() => {
-    // When using pure server pagination without extra client-only filters, keep server order and rows directly
-    if (useServerDirect && !hasClientOnlyRefinements) {
-      return baseTenders;
+    // When using pure server pagination without extra client-only filters, keep server order for server-sortable columns
+    // and sort the fetched rows client-side when a non-server column is selected.
+    if (useServerDirect && !useClientPagingOnServer) {
+      if (isServerSortKey(sort.key)) {
+        return baseTenders;
+      }
+      return [...baseTenders].sort((left, right) => compareTenderSort(left, right, sort));
     }
 
     return baseTenders
       .filter((tender) => {
-        if (!reviewOnly && useServerDirect && (selection.category || selection.scope)) {
-          if (!selectionMatches(tender, selection)) return false;
-        }
         if (filters.exactReference && search && tender.id.toLowerCase() !== search) return false;
         if (
           filters.categories.length &&
@@ -704,18 +760,14 @@ export function TendersView({
             if (lr != null || rr != null) return lr != null ? -1 : 1;
           }
         }
-        const a = field(left, sort.key);
-        const b = field(right, sort.key);
-        if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
-        const direction = sort.reverse ? -1 : 1;
-        return direction * String(a).localeCompare(String(b), "en-IN", { numeric: true });
+        const a = left;
+        const b = right;
+        return compareTenderSort(a, b, sort);
       });
   }, [
     useServerDirect,
-    hasClientOnlyRefinements,
+    useClientPagingOnServer,
     baseTenders,
-    reviewOnly,
-    selection,
     filters,
     pipelineOverrides,
     search,
@@ -724,7 +776,7 @@ export function TendersView({
     sort,
   ]);
 
-  const isPureServerPaged = useServerDirect && !hasClientOnlyRefinements;
+  const isPureServerPaged = useServerDirect && !useClientPagingOnServer;
   const totalCount = isPureServerPaged ? serverTotal : clientFiltered.length;
   const pageCount = isPureServerPaged
     ? Math.max(1, serverPages || Math.ceil(serverTotal / pageSize))
@@ -918,7 +970,18 @@ export function TendersView({
     }
 
     const controller = new AbortController();
+    const targetId = requestedTenderId;
     async function resolveTender() {
+      try {
+        const direct = await fetchTenderById(targetId, controller.signal);
+        if (!controller.signal.aborted) {
+          setSelected(direct);
+          onClearRequestedTender?.();
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
       try {
         if (requestedTenderHint?.bidNumber) {
           const res = await fetchPaginatedTenders(
@@ -926,7 +989,7 @@ export function TendersView({
             controller.signal,
           );
           const found =
-            res.items.find((item) => item.key === requestedTenderId) ??
+            res.items.find((item) => item.key === targetId) ??
             res.items.find((item) => item.id === requestedTenderHint.bidNumber);
           if (found && !controller.signal.aborted) {
             setSelected(found);
@@ -935,23 +998,23 @@ export function TendersView({
           }
         }
       } catch {
-        // Fall through to full overview lookup or synthetic drawer shell
+        if (controller.signal.aborted) return;
       }
       try {
         const full = await fetchFullOverview(controller.signal);
-        const found = full.tenders?.find((item) => item.key === requestedTenderId);
+        const found = full.tenders?.find((item) => item.key === targetId);
         if (found && !controller.signal.aborted) {
           setSelected(found);
           onClearRequestedTender?.();
           return;
         }
       } catch {
-        // Fall through to synthetic drawer shell
+        if (controller.signal.aborted) return;
       }
       if (!controller.signal.aborted) {
         setSelected({
-          key: requestedTenderId ?? undefined,
-          id: requestedTenderHint?.bidNumber ?? requestedTenderId ?? "Unknown",
+          key: targetId,
+          id: requestedTenderHint?.bidNumber ?? targetId,
           title: requestedTenderHint?.title ?? "Untitled tender",
           source: requestedTenderHint?.sourceName ?? "Official portal",
           published: null,
@@ -1325,10 +1388,7 @@ export function TendersView({
                           {tender.title}
                         </button>
                         {pipeline?.emd_exempt || pipeline?.emd_amount_inr != null ? (
-                          <div
-                            className="pipeline-card-pills"
-                            style={{ marginBlockStart: 5, gap: 5 }}
-                          >
+                          <div className="pipeline-card-pills tender-title-cell-pills">
                             {pipeline?.emd_exempt ? (
                               <span className="pipeline-progress-pill">EMD Exempt</span>
                             ) : pipeline?.emd_amount_inr != null ? (

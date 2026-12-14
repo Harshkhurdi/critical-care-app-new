@@ -313,14 +313,21 @@ function RecoverySummary({ revision }: { revision: number }) {
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    setError("");
     void fetch("/backend/verification/gaps", { cache: "no-store", signal: controller.signal })
       .then((response) => jobResponse<{ recovery_counts: RecoveryCounts }>(response))
       .then((report) => {
-        setCounts(report.recovery_counts);
-        setError("");
+        if (!controller.signal.aborted) {
+          setCounts(report.recovery_counts);
+          setError("");
+        }
       })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setError(failure.message);
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(
+            failure instanceof Error ? failure.message : "Current verification work could not be loaded.",
+          );
+        }
       });
     return () => controller.abort();
   }, [open, revision]);
@@ -366,6 +373,8 @@ export function VerificationJobs({
   const [revision, setRevision] = useState(0);
   const previousJobs = useRef<Map<number | string, State> | null>(null);
   const moreMenuRef = useRef<HTMLDetailsElement>(null);
+  const onFinishedRef = useRef(onFinished);
+  onFinishedRef.current = onFinished;
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -411,7 +420,7 @@ export function VerificationJobs({
           previous &&
           next.jobs.some((job) => !isPending(job.state) && previous.get(job.id) !== job.state)
         ) {
-          onFinished();
+          onFinishedRef.current();
         }
         setSnapshot(next);
         setReadError("");
@@ -434,7 +443,7 @@ export function VerificationJobs({
       window.clearTimeout(timer);
       request?.abort();
     };
-  }, [tenderId, revision, onFinished]);
+  }, [tenderId, revision]);
 
   async function enqueue(action: Action) {
     if (busy) return;

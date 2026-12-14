@@ -258,6 +258,8 @@ export type TendersQueryParams = {
   status?: string;
   source?: string;
   region?: string;
+  category?: string;
+  scope?: string;
   pipeline_stage?: PipelineFilterStage | "";
   sort?: "closing_at" | "published_at" | "title" | "source";
   order?: "asc" | "desc";

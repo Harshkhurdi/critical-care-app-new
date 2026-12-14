@@ -19,9 +19,11 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.database import database_engine, database_url
 from critical_app.documents import runtime_directory
+from critical_app.readiness import schema_ready
 from critical_app.storage_lifecycle import BROWSER_DIR, CACHE_DIR, TEMP_DIRS, budgets, cleanup_files, files, inventory
 
 router = APIRouter(prefix="/storage")
@@ -190,44 +192,53 @@ def postgres_diagnostics(connection):
 
 @router.get("")
 def storage_report():
-    root = root_dir()
-    disk = disk_usage(root)
-    with database_engine().connect() as connection:
-        postgres = connection.scalar(text("SELECT pg_database_size(current_database())"))
-        documents = connection.execute(text("""SELECT count(*) AS count, coalesce(sum(bytes),0)::bigint AS bytes,
-            count(*) FILTER (WHERE pinned) AS pinned_count FROM document_files""")).mappings().one()
-        settings = connection.execute(text("SELECT * FROM storage_settings")).mappings().one()
-        activity = connection.execute(text("""
-            SELECT at,kind,bytes,detail FROM storage_activity ORDER BY id DESC LIMIT 15
-        """)).mappings().all()
-        entries = inventory(root)
-        usage = budgets(entries, settings)
-        browser = sum(e.info.st_size for e in entries if e.path.is_relative_to(root / BROWSER_DIR))
-        warnings = []
-        protected_disk_bytes = sum(e.info.st_size for e in entries if e.path.is_relative_to(root / "documents"))
-        if max(protected_disk_bytes, documents["bytes"]) > settings["original_budget_bytes"]:
-            warnings.append("Protected originals alone exceed the document cache budget. All originals are retained.")
-        for bucket, label in (("originals", "Document storage"), ("temporary", "Temporary files"),
-                              ("logs_cache", "Logs and disposable caches")):
-            if usage[bucket]["over_budget_bytes"]:
-                warnings.append(f"{label} exceeds its configured budget.")
-        samples = connection.execute(text("""
-            SELECT * FROM (SELECT * FROM storage_samples ORDER BY sample_day DESC LIMIT 31) recent
-            ORDER BY sample_day
-        """)).mappings().all()
-        return {
-            "disk_free": disk.free, "disk_total": disk.total,
-            "low_disk_threshold": max(15 * 1024**3, disk.total // 10),
-            "postgres_bytes": postgres, "postgres_diagnostics": postgres_diagnostics(connection),
-            "protected_documents": dict(documents),
-            "temporary_bytes": usage["temporary"]["used_bytes"],
-            "browser_bytes": browser,
-            "log_bytes": usage["logs_cache"]["used_bytes"] - browser,
-            "budgets": usage, "warnings": warnings, "daily_samples": [dict(row) for row in samples],
-            "backups": backup_info(connection), "settings": dict(settings),
-            "activity": [dict(row) for row in activity],
-            "last_reset": read_reset_receipt(),
-        }
+    try:
+        root = root_dir()
+        disk = disk_usage(root)
+        with database_engine().connect() as connection:
+            with connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(connection):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                postgres = connection.scalar(text("SELECT pg_database_size(current_database())"))
+                documents = connection.execute(text("""SELECT count(*) AS count, coalesce(sum(bytes),0)::bigint AS bytes,
+                    count(*) FILTER (WHERE pinned) AS pinned_count FROM document_files""")).mappings().one()
+                settings = connection.execute(text("SELECT * FROM storage_settings")).mappings().one()
+                activity = connection.execute(text("""
+                    SELECT at,kind,bytes,detail FROM storage_activity ORDER BY id DESC LIMIT 15
+                """)).mappings().all()
+                entries = inventory(root)
+                usage = budgets(entries, settings)
+                browser = sum(e.info.st_size for e in entries if e.path.is_relative_to(root / BROWSER_DIR))
+                warnings = []
+                protected_disk_bytes = sum(e.info.st_size for e in entries if e.path.is_relative_to(root / "documents"))
+                if max(protected_disk_bytes, documents["bytes"]) > settings["original_budget_bytes"]:
+                    warnings.append("Protected originals alone exceed the document cache budget. All originals are retained.")
+                for bucket, label in (("originals", "Document storage"), ("temporary", "Temporary files"),
+                                      ("logs_cache", "Logs and disposable caches")):
+                    if usage[bucket]["over_budget_bytes"]:
+                        warnings.append(f"{label} exceeds its configured budget.")
+                samples = connection.execute(text("""
+                    SELECT * FROM (SELECT * FROM storage_samples ORDER BY sample_day DESC LIMIT 31) recent
+                    ORDER BY sample_day
+                """)).mappings().all()
+                return {
+                    "disk_free": disk.free, "disk_total": disk.total,
+                    "low_disk_threshold": max(15 * 1024**3, disk.total // 10),
+                    "postgres_bytes": postgres, "postgres_diagnostics": postgres_diagnostics(connection),
+                    "protected_documents": dict(documents),
+                    "temporary_bytes": usage["temporary"]["used_bytes"],
+                    "browser_bytes": browser,
+                    "log_bytes": usage["logs_cache"]["used_bytes"] - browser,
+                    "budgets": usage, "warnings": warnings, "daily_samples": [dict(row) for row in samples],
+                    "backups": backup_info(connection), "settings": dict(settings),
+                    "activity": [dict(row) for row in activity],
+                    "last_reset": read_reset_receipt(),
+                }
+    except HTTPException:
+        raise
+    except (ValueError, OSError, SQLAlchemyError):
+        raise HTTPException(503, "Local storage diagnostics are unavailable. Check database readiness.") from None
 
 
 def activity(connection, kind, detail, size=0):
@@ -238,52 +249,75 @@ def activity(connection, kind, detail, size=0):
 
 @router.put("/settings")
 def update_settings(settings: Settings):
-    with database_engine().begin() as connection:
-        # Field names come exclusively from the validated model. Older UI builds
-        # can still save backup settings without overwriting customized budgets.
-        changes = settings.model_dump(exclude_unset=True)
-        assignments = ", ".join(f"{field}=:{field}" for field in changes)
-        return dict(connection.execute(text("UPDATE storage_settings SET " + assignments + " RETURNING *"),
-                                       changes).mappings().one())
+    try:
+        with database_engine().begin() as connection:
+            if not schema_ready(connection):
+                raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+            # Field names come exclusively from the validated model. Older UI builds
+            # can still save backup settings without overwriting customized budgets.
+            changes = settings.model_dump(exclude_unset=True)
+            assignments = ", ".join(f"{field}=:{field}" for field in changes)
+            return dict(connection.execute(text("UPDATE storage_settings SET " + assignments + " RETURNING *"),
+                                           changes).mappings().one())
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Local storage settings are unavailable. Check database readiness.") from None
 
 
 @router.get("/documents")
 def inspect_originals(offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)):
-    with database_engine().connect() as connection:
-        total = connection.scalar(text("SELECT count(*) FROM document_files"))
-        rows = connection.execute(text("""
-            SELECT f.digest, f.kind, f.bytes, f.pinned, f.added_at, d.filename, d.document_id,
-                d.reference_count, array_remove(ARRAY['Canonical original'::text,
-                    CASE WHEN f.pinned THEN 'Pinned by user' END,
-                    CASE WHEN d.official THEN 'Official retrieval' END,
-                    CASE WHEN d.manual THEN 'Manual import' END,
-                    CASE WHEN EXISTS(SELECT FROM verification_evidence v WHERE v.document_hash=f.digest)
-                        THEN 'Referenced by verification evidence' END,
-                    CASE WHEN EXISTS(SELECT FROM verification_steps s WHERE s.digest=f.digest AND s.kind='related')
-                        THEN 'Related notice evidence' END], NULL) AS protection_reasons
-            FROM (SELECT * FROM document_files ORDER BY added_at DESC, digest LIMIT :limit OFFSET :offset) f
-            CROSS JOIN LATERAL (
-                SELECT (array_agg(filename ORDER BY imported_at DESC, id))[1] AS filename,
-                    (array_agg(id ORDER BY imported_at DESC, id))[1] AS document_id, count(*) AS reference_count,
-                    bool_or(provenance='official_retrieval') AS official, bool_or(provenance='manual_upload') AS manual
-                FROM tender_documents WHERE digest=f.digest
-            ) d ORDER BY f.added_at DESC, f.digest
-        """), {"limit": limit, "offset": offset}).mappings().all()
-        return {"total": total, "documents": [dict(row) for row in rows]}
+    try:
+        with database_engine().connect() as connection:
+            with connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(connection):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                total = connection.scalar(text("SELECT count(*) FROM document_files"))
+                rows = connection.execute(text("""
+                    SELECT f.digest, f.kind, f.bytes, f.pinned, f.added_at, d.filename, d.document_id,
+                        d.reference_count, array_remove(ARRAY['Canonical original'::text,
+                            CASE WHEN f.pinned THEN 'Pinned by user' END,
+                            CASE WHEN d.official THEN 'Official retrieval' END,
+                            CASE WHEN d.manual THEN 'Manual import' END,
+                            CASE WHEN EXISTS(SELECT FROM verification_evidence v WHERE v.document_hash=f.digest)
+                                THEN 'Referenced by verification evidence' END,
+                            CASE WHEN EXISTS(SELECT FROM verification_steps s WHERE s.digest=f.digest AND s.kind='related')
+                                THEN 'Related notice evidence' END], NULL) AS protection_reasons
+                    FROM (SELECT * FROM document_files ORDER BY added_at DESC, digest LIMIT :limit OFFSET :offset) f
+                    CROSS JOIN LATERAL (
+                        SELECT (array_agg(filename ORDER BY imported_at DESC, id))[1] AS filename,
+                            (array_agg(id ORDER BY imported_at DESC, id))[1] AS document_id, count(*) AS reference_count,
+                            bool_or(provenance='official_retrieval') AS official, bool_or(provenance='manual_upload') AS manual
+                        FROM tender_documents WHERE digest=f.digest
+                    ) d ORDER BY f.added_at DESC, f.digest
+                """), {"limit": limit, "offset": offset}).mappings().all()
+                return {"total": total, "documents": [dict(row) for row in rows]}
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Protected document inventory is unavailable. Check database readiness.") from None
 
 
 @router.put("/documents/{digest}/pin")
 def pin_original(digest: str, choice: PinChoice):
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise HTTPException(422, "Enter a valid document digest.")
-    with database_engine().begin() as connection:
-        with_operation_lock(connection)
-        row = connection.execute(text("""
-            UPDATE document_files SET pinned=:pinned WHERE digest=:digest RETURNING digest,pinned
-        """), {"digest": digest, "pinned": choice.pinned}).mappings().first()
-        if row is None:
-            raise HTTPException(404, "The protected original was not found.")
-        return dict(row)
+    try:
+        with database_engine().begin() as connection:
+            if not schema_ready(connection):
+                raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+            with_operation_lock(connection)
+            row = connection.execute(text("""
+                UPDATE document_files SET pinned=:pinned WHERE digest=:digest RETURNING digest,pinned
+            """), {"digest": digest, "pinned": choice.pinned}).mappings().first()
+            if row is None:
+                raise HTTPException(404, "The protected original was not found.")
+            return dict(row)
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Protected document storage is unavailable. Check database readiness.") from None
 
 
 def with_operation_lock(connection, *, check=True):
@@ -440,13 +474,27 @@ def create_backup(kind, *, scheduled=False, rotate=True, request_id: UUID | None
 
 @router.post("/backups")
 def backup_endpoint(choice: BackupChoice):
-    return create_backup(choice.kind)
+    try:
+        return create_backup(choice.kind)
+    except HTTPException:
+        raise
+    except (ValueError, OSError, SQLAlchemyError):
+        raise HTTPException(503, "Local backup service is unavailable. Check database readiness.") from None
 
 
 @router.get("/backups/{backup_id}")
 def download_backup(backup_id: UUID):
-    with database_engine().connect() as connection:
-        filename = connection.scalar(text("SELECT filename FROM local_backups WHERE id=:id"), {"id": backup_id})
+    try:
+        with database_engine().connect() as connection:
+            with connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(connection):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                filename = connection.scalar(text("SELECT filename FROM local_backups WHERE id=:id"), {"id": backup_id})
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Backup storage is unavailable. Check database readiness.") from None
     try:
         path = backup_path(filename) if filename else None
     except ValueError:
@@ -499,20 +547,32 @@ def clean_disposable(*, scheduled=False):
 
 @router.post("/cleanup")
 def cleanup_endpoint():
-    return clean_disposable()
+    try:
+        return clean_disposable()
+    except HTTPException:
+        raise
+    except (ValueError, OSError, SQLAlchemyError):
+        raise HTTPException(503, "Local cleanup is unavailable. Check database readiness.") from None
 
 
 @router.post("/clear-old-scan-history")
 def clear_old_scan_history():
-    with database_engine().begin() as connection:
-        with_operation_lock(connection)
-        removed = connection.execute(text("""
-            DELETE FROM scan_events e USING scans s
-            WHERE e.scan_id=s.id AND s.finished_at < now() - interval '30 days'
-                AND s.status IN ('completed','partial','failed','cancelled')
-        """)).rowcount
-        activity(connection, "scan_history_trimmed", f"Removed {removed} old scan events. Checkpoints retained.")
-    return {"events_removed": removed}
+    try:
+        with database_engine().begin() as connection:
+            if not schema_ready(connection):
+                raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+            with_operation_lock(connection)
+            removed = connection.execute(text("""
+                DELETE FROM scan_events e USING scans s
+                WHERE e.scan_id=s.id AND s.finished_at < now() - interval '30 days'
+                    AND s.status IN ('completed','partial','failed','cancelled')
+            """)).rowcount
+            activity(connection, "scan_history_trimmed", f"Removed {removed} old scan events. Checkpoints retained.")
+        return {"events_removed": removed}
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Scan history maintenance is unavailable. Check database readiness.") from None
 
 
 def maintenance_tick():

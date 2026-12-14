@@ -771,7 +771,7 @@ def read_pipeline_summary(conn: Connection) -> PipelineSummary:
 def _safe_csv_text(value: str | None) -> str:
     if not value:
         return ""
-    if value.lstrip()[:1] in ("=", "+", "-", "@"):
+    if value[:1] in ("\t", "\r") or value.lstrip()[:1] in ("=", "+", "-", "@"):
         return "'" + value
     return value
 
@@ -889,8 +889,20 @@ def build_pipeline_csv(conn: Connection) -> str:
 # ------------------------------------------------------------------------------
 
 
+_CONTROL_TEXT_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CONTROL_ANY_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _sanitize_ics_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    cleaned = _CONTROL_ANY_RE.sub("", url).strip()
+    return cleaned or None
+
+
 def ics_escape(value: str) -> str:
-    text_val = value.replace("\r\n", "\n").replace("\r", "\n")
+    text_val = _CONTROL_TEXT_RE.sub("", value)
+    text_val = text_val.replace("\r\n", "\n").replace("\r", "\n")
     text_val = text_val.replace("\\", "\\\\")
     text_val = text_val.replace(";", "\\;")
     text_val = text_val.replace(",", "\\,")
@@ -964,8 +976,9 @@ def _build_vevent_lines(
     ]
     if location:
         lines.append(f"LOCATION:{ics_escape(location)}")
-    if url:
-        lines.append(f"URL:{url}")
+    clean_url = _sanitize_ics_url(url)
+    if clean_url:
+        lines.append(f"URL:{clean_url}")
     for trigger, alarm_desc in alarms:
         lines.extend([
             "BEGIN:VALARM",
@@ -984,7 +997,7 @@ def _build_deadline_event(row: dict[str, Any], dtstart: datetime, now_utc: datet
     institution = row["institution"] or "Unspecified"
     stage = row["pipeline_stage"] or "none"
     emd_label = _format_emd_label(_to_float(row["emd_amount_inr"]), bool(row["emd_exempt"]))
-    url = row["url"] or ""
+    url = _sanitize_ics_url(row["url"]) or ""
     summary_prefix = "[Bid Deadline Pending]" if pending else "[Bid Deadline]"
     desc_lines = [
         f"Bid Number: {bid_number}",
@@ -1017,7 +1030,7 @@ def _build_pre_bid_event(row: dict[str, Any], dtstart: datetime, now_utc: dateti
     institution = row["institution"] or "Unspecified"
     stage = row["pipeline_stage"] or "none"
     location = row["pre_bid_location"]
-    url = row["url"] or ""
+    url = _sanitize_ics_url(row["url"]) or ""
     desc_lines = [
         f"Bid Number: {bid_number}",
         f"Institution: {institution}",

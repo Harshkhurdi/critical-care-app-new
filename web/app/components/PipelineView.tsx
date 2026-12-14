@@ -1,10 +1,15 @@
 "use client";
 
 import {
+  BadgeIndianRupee,
   Briefcase,
   CalendarClock,
   CalendarPlus,
+  CheckSquare,
   Download,
+  ShieldCheck,
+  TrendingUp,
+  User,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty, InlineBanner, Panel, TableSkeleton, count } from "../dashboard-ui";
@@ -13,6 +18,8 @@ import {
   PIPELINE_UPDATED_EVENT,
   fetchPaginatedTenders,
   fetchPipelineSummary,
+  formatCompactInr,
+  formatInr,
   isAbortError,
   normalizeDisplayStage,
   notifyPipelineUpdated,
@@ -22,7 +29,7 @@ import {
   tenderCalendarUrl,
   updateTenderPipeline,
 } from "../lib/api";
-import { daysRemaining, displayedDeadline } from "../lib/format";
+import { daysRemaining, displayedDeadline, submissionTime } from "../lib/format";
 import type {
   Dimension,
   PipelineStage,
@@ -244,8 +251,80 @@ export function PipelineView({
     { key: "lost", label: "Lost", badge: summary ? lostCount : null },
   ];
 
+  const quotedTotal = summary?.total_active_quoted_value_inr ?? 0;
+  const estimatedTotal = summary?.total_active_estimated_value_inr ?? 0;
+  const primaryPipelineValue = quotedTotal > 0 ? quotedTotal : estimatedTotal;
+
   return (
     <>
+      <section className="pipeline-kpi-grid" aria-label="Bid pipeline metrics">
+        <article className="metric metric-compact metric-primary">
+          <div className="metric-top">
+            <h2>Active Tracked Bids</h2>
+            <span className="metric-icon">
+              <Briefcase size={15} strokeWidth={1.7} aria-hidden />
+            </span>
+          </div>
+          <div className="metric-value">{summary ? count(summary.active_count) : "—"}</div>
+          <p>
+            {summary
+              ? `${count(notedCount)} Noted · ${count(quotedCount)} Quoted`
+              : "Noted & Quoted bids"}
+          </p>
+        </article>
+
+        <article className="metric metric-compact">
+          <div className="metric-top">
+            <h2>EMD Committed</h2>
+            <span className="metric-icon">
+              <ShieldCheck size={15} strokeWidth={1.7} aria-hidden />
+            </span>
+          </div>
+          <div
+            className="metric-value"
+            title={summary ? formatInr(summary.total_active_emd_inr) : undefined}
+          >
+            {summary ? formatCompactInr(summary.total_active_emd_inr) : "—"}
+          </div>
+          <p>Active non-exempt bids</p>
+        </article>
+
+        <article className="metric metric-compact">
+          <div className="metric-top">
+            <h2>Active Pipeline Value</h2>
+            <span className="metric-icon">
+              <TrendingUp size={15} strokeWidth={1.7} aria-hidden />
+            </span>
+          </div>
+          <div
+            className="metric-value"
+            title={
+              summary
+                ? `Quoted ${formatInr(quotedTotal)} · Estimated ${formatInr(estimatedTotal)}`
+                : undefined
+            }
+          >
+            {summary ? formatCompactInr(primaryPipelineValue) : "—"}
+          </div>
+          <p>
+            {summary
+              ? `Quoted ${formatCompactInr(quotedTotal)} · Est. ${formatCompactInr(estimatedTotal)}`
+              : "Quoted & estimated INR totals"}
+          </p>
+        </article>
+
+        <article className="metric metric-compact">
+          <div className="metric-top">
+            <h2>Upcoming 7d Milestones</h2>
+            <span className="metric-icon">
+              <CalendarClock size={15} strokeWidth={1.7} aria-hidden />
+            </span>
+          </div>
+          <div className="metric-value">{summary ? count(summary.upcoming_events_7d) : "—"}</div>
+          <p>Submission deadlines &amp; pre-bid meetings</p>
+        </article>
+      </section>
+
       <div className="pipeline-action-bar" role="region" aria-label="Bid status filters and exports">
         <div className="pipeline-stage-tabs" role="group" aria-label="Filter by bid status">
           {stageTabs.map((tab) => {
@@ -299,7 +378,7 @@ export function PipelineView({
         <Panel title="Tracked Tenders" subtitle="Loading saved statuses…">
           <TableSkeleton rows={4} columns={4} />
         </Panel>
-      ) : groupedByStage.length === 0 ? (
+      ) : groupedByStage.length === 0 && (!loadError || summary !== null || items.length > 0) ? (
         <Panel title="Tracked Tenders">
           <Empty
             icon={Briefcase}
@@ -347,16 +426,20 @@ export function PipelineView({
               <div className="pipeline-card-grid">
                 {tenders.map((tender) => {
                   const tenderKey = tender.key;
+                  const rawStage = tender.pipeline?.pipeline_stage ?? stage;
+                  const pipeline = tender.pipeline;
                   const daysStr = daysRemaining(tender);
                   const daysNum = /^-?\d+$/.test(daysStr) ? Number(daysStr) : null;
                   const isBusy = Boolean(tenderKey && stageUpdating[tenderKey]);
                   const institutionText = [tender.institution, tender.buyer].filter(Boolean).join(" · ");
+                  const checklistDone = pipeline?.checklist_done ?? 0;
+                  const checklistTotal = pipeline?.checklist_total ?? 5;
 
                   return (
                     <article
                       key={tenderKey ?? `${tender.source}:${tender.id}`}
                       className="pipeline-card"
-                      data-stage={stage}
+                      data-stage={rawStage}
                     >
                       <div className="pipeline-card-top">
                         <div style={{ minInlineSize: 0, flex: 1, display: "grid", gap: 4 }}>
@@ -426,6 +509,58 @@ export function PipelineView({
                                   : ` (${daysNum}d left)`
                               : ""}
                           </span>
+                          {pipeline?.emd_exempt ? (
+                            <span className="pipeline-progress-pill">EMD Exempt</span>
+                          ) : pipeline?.emd_amount_inr != null ? (
+                            <span
+                              className="pipeline-progress-pill"
+                              title={`EMD ${formatInr(pipeline.emd_amount_inr)}`}
+                            >
+                              <BadgeIndianRupee size={12} aria-hidden />
+                              EMD {formatCompactInr(pipeline.emd_amount_inr)}
+                            </span>
+                          ) : null}
+                          {pipeline?.quoted_value_inr != null ? (
+                            <span
+                              className="pipeline-progress-pill"
+                              title={`Quoted value ${formatInr(pipeline.quoted_value_inr)}${
+                                pipeline.estimated_value_inr != null
+                                  ? ` · Estimated ${formatInr(pipeline.estimated_value_inr)}`
+                                  : ""
+                              }`}
+                            >
+                              Quoted {formatCompactInr(pipeline.quoted_value_inr)}
+                            </span>
+                          ) : pipeline?.estimated_value_inr != null ? (
+                            <span
+                              className="pipeline-progress-pill"
+                              title={`Estimated value ${formatInr(pipeline.estimated_value_inr)}`}
+                            >
+                              Est. {formatCompactInr(pipeline.estimated_value_inr)}
+                            </span>
+                          ) : null}
+                          {pipeline?.pre_bid_meeting_at ? (
+                            <span className="pipeline-progress-pill">
+                              <CalendarPlus size={12} aria-hidden />
+                              Pre-bid {submissionTime(pipeline.pre_bid_meeting_at)}
+                            </span>
+                          ) : null}
+                          {pipeline?.assigned_owner ? (
+                            <span className="pipeline-progress-pill">
+                              <User size={12} aria-hidden />
+                              {pipeline.assigned_owner}
+                            </span>
+                          ) : null}
+                          {checklistDone > 0 && checklistTotal > 0 ? (
+                            <span
+                              className={`pipeline-progress-pill${
+                                checklistDone >= checklistTotal ? " is-complete" : ""
+                              }`}
+                            >
+                              <CheckSquare size={12} aria-hidden />
+                              Checklist {checklistDone}/{checklistTotal}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                     </article>

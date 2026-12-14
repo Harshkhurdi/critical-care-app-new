@@ -28,9 +28,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 
 from critical_app.adapters.browser_fetch import (
     BROWSER_USER_AGENT,
@@ -173,10 +175,10 @@ def list_assisted_institutional_portals() -> list[dict[str, Any]]:
 
 # Disjoint partitioning scope between hbch-punjab (Sangrur / New Chandigarh Mullanpur) and central tmc.
 HBCH_PUNJAB_SCOPE = re.compile(
-    r"\b(?:hbch\s*&?\s*rc\s*[/,-]?\s*(?:nc|new\s+chandigarh|mullanpur|sangrur|mohali|punjab)|"
-    r"tmc/hbch&?rc/nc|"
-    r"homi\s+bhabha\s+cancer\s+hospital.{0,60}(?:sangrur|mullanpur|new\s+chandigarh|mohali|punjab)|"
-    r"sangrur|mullanpur|new\s+chandigarh)\b",
+    r"(?<![a-z0-9])(?:hbch[\s_-]*&?[\s_-]*rc[\s/_,-]*(?:nc|new[\s_-]+chandigarh|mullanpur|sangrur|mohali|punjab)|"
+    r"tmc[/,_ -]+hbch&?rc[/,_ -]+nc|"
+    r"homi[\s_-]+bhabha[\s_-]+cancer[\s_-]+hospital.{0,60}(?:sangrur|mullanpur|new[\s_-]+chandigarh|mohali|punjab)|"
+    r"sangrur|mullanpur|new[\s_-]+chandigarh)(?![a-z0-9])",
     re.I,
 )
 _INSTITUTIONAL_DOC_EXT = re.compile(r"\.(?:pdf|docx?|xlsx?|jpe?g|png)$", re.I)
@@ -325,6 +327,7 @@ def detect_captcha_page_state(
     *,
     baseline_fingerprint: str | None = None,
     target_kind: str | None = None,
+    source_key: str = "",
 ) -> str:
     """Classify a live browser page into session_expired | captcha_rejected | results_ready | awaiting_captcha."""
     if SESSION_EXPIRED_MARKERS.search(html):
@@ -348,7 +351,7 @@ def detect_captcha_page_state(
             return "results_ready"
 
     if target_kind == "institutional_waf_handoff" and not captcha_present:
-        if _extract_institutional_handoff_notices(html, source_key="", base_url=""):
+        if _extract_institutional_handoff_notices(html, source_key=source_key, base_url=""):
             return "results_ready"
 
     if has_no_tenders and not captcha_present:
@@ -509,8 +512,6 @@ def _extract_institutional_handoff_notices(
             title = " ".join(row[title_idx].text.split())
             if not title or len(title) < 6:
                 continue
-            if not _passes_tmc_partition(row_text):
-                continue
             doc_url = None
             for cell in row:
                 for link_item in getattr(cell, "links", ()):
@@ -521,6 +522,8 @@ def _extract_institutional_handoff_notices(
                         break
                 if doc_url:
                     break
+            if not _passes_tmc_partition(f"{row_text} {doc_url or ''}"):
+                continue
             target_url = doc_url or base_url
             ref = extract_official_reference(row_text)
             key = stable_hash(source_key or "institutional", target_url or "", title.casefold())
@@ -749,25 +752,29 @@ class PlaywrightCaptchaDriver:
         from playwright.sync_api import sync_playwright
 
         ensure_playwright_env()
-        self._pw_cm = sync_playwright()
-        self._pw = self._pw_cm.__enter__()
-        self._browser = self._pw.chromium.launch(
-            headless=self.headless,
-            args=["--no-first-run", "--disable-dev-shm-usage"],
-        )
-        context_kwargs: dict[str, Any] = {
-            "ignore_https_errors": False,
-            "locale": "en-IN",
-            "viewport": {"width": 1280, "height": 900},
-            "extra_http_headers": {"Accept-Language": "en-IN,en;q=0.9"},
-        }
-        if not self.use_chromium_default_ua:
-            context_kwargs["user_agent"] = BROWSER_USER_AGENT
-        self._context = self._browser.new_context(**context_kwargs)
-        self._context.set_default_timeout(self.timeout_ms)
-        self._context.set_default_navigation_timeout(self.timeout_ms)
-        self._page = self._context.new_page()
-        self._page.on("close", self._mark_closed)
+        try:
+            self._pw_cm = sync_playwright()
+            self._pw = self._pw_cm.__enter__()
+            self._browser = self._pw.chromium.launch(
+                headless=self.headless,
+                args=["--no-first-run", "--disable-dev-shm-usage"],
+            )
+            context_kwargs: dict[str, Any] = {
+                "ignore_https_errors": False,
+                "locale": "en-IN",
+                "viewport": {"width": 1280, "height": 900},
+                "extra_http_headers": {"Accept-Language": "en-IN,en;q=0.9"},
+            }
+            if not self.use_chromium_default_ua:
+                context_kwargs["user_agent"] = BROWSER_USER_AGENT
+            self._context = self._browser.new_context(**context_kwargs)
+            self._context.set_default_timeout(self.timeout_ms)
+            self._context.set_default_navigation_timeout(self.timeout_ms)
+            self._page = self._context.new_page()
+            self._page.on("close", self._mark_closed)
+        except Exception:
+            self.close()
+            raise
 
     def _mark_closed(self, *_args: Any) -> None:
         self._closed = True
@@ -984,6 +991,7 @@ class PlaywrightCaptchaDriver:
     def close(self) -> None:
         self._closed = True
         for obj, method in (
+            (self._page, "close"),
             (self._context, "close"),
             (self._browser, "close"),
         ):
@@ -1089,6 +1097,7 @@ class _SessionWorker:
             html,
             baseline_fingerprint=self._baseline_fp,
             target_kind=target_kind,
+            source_key=self.task.source_key,
         )
         if state == "session_expired":
             self.manager._set_state(
@@ -1173,7 +1182,11 @@ class _SessionWorker:
             html = self._bootstrap_driver(driver)
             self._baseline_fp = sha256(html.encode("utf-8", errors="replace")).hexdigest()
             target_kind = str(self.task.target_context.get("target_kind") or "") or None
-            initial_state = detect_captcha_page_state(html, target_kind=target_kind)
+            initial_state = detect_captcha_page_state(
+                html,
+                target_kind=target_kind,
+                source_key=self.task.source_key,
+            )
             if initial_state == "session_expired":
                 self.manager._set_state(
                     self.task.task_id,
@@ -1267,6 +1280,7 @@ class _SessionWorker:
                         html,
                         baseline_fingerprint=self._baseline_fp,
                         target_kind=target_kind,
+                        source_key=self.task.source_key,
                     )
                     if state == "results_ready":
                         self._last_activity = monotonic()
@@ -1874,12 +1888,18 @@ def launch_assisted_portal_session(source_key: str, _body: EmptyBody | None = No
         with transaction() as conn:
             task_id = _ensure_assisted_portal_task(conn, source_key)
             snapshot = _load_task_snapshot(conn, task_id)
-        SESSION_MANAGER.launch(snapshot)
-        return _fetch_enriched_task(task_id)
     except (SessionMissing, ScanMissing) as exc:
         raise HTTPException(404, str(exc)) from None
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
+    try:
+        SESSION_MANAGER.launch(snapshot)
     except (SessionConflict, ScanConflict) as exc:
         raise HTTPException(409, str(exc)) from None
+    try:
+        return _fetch_enriched_task(task_id)
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
 
 
 @router.post("/assistance/{task_id}/launch-captcha", dependencies=[Depends(_require_json)])
@@ -1887,12 +1907,18 @@ def launch_captcha_session(task_id: UUID, _body: EmptyBody | None = None):
     try:
         with transaction(snapshot=True) as conn:
             snapshot = _load_task_snapshot(conn, task_id)
-        SESSION_MANAGER.launch(snapshot)
-        return _fetch_enriched_task(task_id)
     except (SessionMissing, ScanMissing) as exc:
         raise HTTPException(404, str(exc)) from None
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
+    try:
+        SESSION_MANAGER.launch(snapshot)
     except (SessionConflict, ScanConflict) as exc:
         raise HTTPException(409, str(exc)) from None
+    try:
+        return _fetch_enriched_task(task_id)
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
 
 
 @router.post("/assistance/{task_id}/retry", dependencies=[Depends(_require_json)])
@@ -1900,12 +1926,18 @@ def retry_captcha_session(task_id: UUID, _body: EmptyBody | None = None):
     try:
         with transaction(snapshot=True) as conn:
             snapshot = _load_task_snapshot(conn, task_id)
-        SESSION_MANAGER.retry(snapshot)
-        return _fetch_enriched_task(task_id)
     except (SessionMissing, ScanMissing) as exc:
         raise HTTPException(404, str(exc)) from None
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
+    try:
+        SESSION_MANAGER.retry(snapshot)
     except (SessionConflict, ScanConflict) as exc:
         raise HTTPException(409, str(exc)) from None
+    try:
+        return _fetch_enriched_task(task_id)
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
 
 
 @router.get("/assistance/{task_id}/session")
@@ -1919,19 +1951,22 @@ def get_captcha_session_status(task_id: UUID):
             "session_message": live.session_message,
             "session_updated_at": _iso_or_none(live.session_updated_at),
         }
-    with transaction(snapshot=True) as conn:
-        has_cols = _has_captcha_session_columns(conn)
-        if has_cols:
-            row = conn.execute(
-                """SELECT id, status, session_state, session_message, session_updated_at, updated_at
-                   FROM scan_assistance WHERE id = %s""",
-                (task_id,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT id, status, updated_at FROM scan_assistance WHERE id = %s",
-                (task_id,),
-            ).fetchone()
+    try:
+        with transaction(snapshot=True) as conn:
+            has_cols = _has_captcha_session_columns(conn)
+            if has_cols:
+                row = conn.execute(
+                    """SELECT id, status, session_state, session_message, session_updated_at, updated_at
+                       FROM scan_assistance WHERE id = %s""",
+                    (task_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, status, updated_at FROM scan_assistance WHERE id = %s",
+                    (task_id,),
+                ).fetchone()
+    except (psycopg.Error, SQLAlchemyError, ValueError):
+        raise HTTPException(503, "Assistance storage unavailable. Check /health for diagnostics.") from None
     if not row:
         raise HTTPException(404, "Manual assistance task not found.")
     if has_cols:

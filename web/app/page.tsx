@@ -16,7 +16,15 @@ import { CoverageMatrix, SourceRequirements } from "./coverage-matrix";
 import { Badge, Panel, count, keyOf } from "./dashboard-ui";
 import { useHashState } from "./hooks/useHashState";
 import { usePolling } from "./hooks/usePolling";
-import { fetchFullOverview, fetchHealth, fetchJson, fetchOverviewSummary, fetchPaginatedTenders } from "./lib/api";
+import {
+  PIPELINE_UPDATED_EVENT,
+  fetchFullOverview,
+  fetchHealth,
+  fetchOverviewSummary,
+  fetchPaginatedTenders,
+  fetchPipelineSummary,
+  fetchTenderById,
+} from "./lib/api";
 import type { EquipmentDimension, Health, Overview, PipelineSummary, RegisterState, Tender } from "./lib/types";
 import { ScanAssistance } from "./scan-assistance";
 import { ScanSchedule } from "./scan-schedule";
@@ -27,18 +35,28 @@ import { defaultTenderSelection } from "./tender-visibility";
 import { VerificationJobs, type SelectedTenderHint } from "./verification-jobs";
 
 const equipment = [
-  { key: "ventilators", label: "Ventilators", icon: Activity },
-  { key: "defibrillators", label: "Defibrillators", icon: Zap },
-  { key: "patient_monitors", label: "Patient monitors", icon: Monitor },
-  { key: "c_arms", label: "C-arm imaging", icon: ScanLine },
-  { key: "pumps", label: "Syringe and infusion pumps", icon: Syringe },
+  { key: "VENTILATORS", label: "Ventilators", icon: Activity },
+  { key: "DEFIBRILLATORS", label: "Defibrillators", icon: Zap },
+  { key: "PATIENT_MONITORS", label: "Patient monitors", icon: Monitor },
+  { key: "C_ARM", label: "C-arm imaging", icon: ScanLine },
+  { key: "INFUSION_PUMPS", label: "Syringe and infusion pumps", icon: Syringe },
 ];
+
+const EQUIPMENT_ICON_BY_KEY: Record<string, typeof Activity> = {
+  ventilators: Activity,
+  defibrillators: Zap,
+  patient_monitors: Monitor,
+  c_arm: ScanLine,
+  c_arms: ScanLine,
+  infusion_pumps: Syringe,
+  pumps: Syringe,
+};
 
 const targetRegions = [
   { key: "punjab", label: "Punjab" },
   { key: "chandigarh", label: "Chandigarh" },
-  { key: "himachal_pradesh", label: "Himachal Pradesh" },
-  { key: "jammu_kashmir", label: "Jammu and Kashmir" },
+  { key: "himachal-pradesh", label: "Himachal Pradesh" },
+  { key: "jammu-and-kashmir", label: "Jammu and Kashmir" },
   { key: "haryana", label: "Haryana" },
   { key: "uttarakhand", label: "Uttarakhand" },
 ];
@@ -49,6 +67,7 @@ const ACTIVE_SCAN_STATES = new Set(["queued", "running", "retrying", "pausing", 
 export default function Home() {
   const mainRef = useRef<HTMLElement>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const selectRequestRef = useRef<AbortController | null>(null);
 
   const handleViewChange = useCallback(() => {
     mainRef.current?.focus({ preventScroll: true });
@@ -85,10 +104,7 @@ export default function Home() {
     const [healthResult, overviewResult, pipelineResult] = await Promise.allSettled([
       fetchHealth(controller.signal),
       fetchOverviewSummary(controller.signal),
-      fetchJson<PipelineSummary>("/backend/pipeline/summary", {
-        signal: controller.signal,
-        timeoutMs: 7500,
-      }),
+      fetchPipelineSummary(controller.signal),
     ]);
 
     if (requestRef.current !== controller) return;
@@ -118,8 +134,37 @@ export default function Home() {
     return () => {
       requestRef.current?.abort();
       requestRef.current = null;
+      selectRequestRef.current?.abort();
+      selectRequestRef.current = null;
     };
   }, [refresh]);
+
+  useEffect(() => {
+    let summaryController: AbortController | null = null;
+    const onPipelineUpdated = () => {
+      summaryController?.abort();
+      const controller = new AbortController();
+      summaryController = controller;
+      void fetchPipelineSummary(controller.signal)
+        .then((nextSummary) => {
+          if (
+            !controller.signal.aborted &&
+            nextSummary &&
+            typeof nextSummary.active_count === "number"
+          ) {
+            setPipelineSummary(nextSummary);
+          }
+        })
+        .catch(() => {
+          // Transient summary refresh error leaves the last known badge count intact.
+        });
+    };
+    window.addEventListener(PIPELINE_UPDATED_EVENT, onPipelineUpdated);
+    return () => {
+      window.removeEventListener(PIPELINE_UPDATED_EVENT, onPipelineUpdated);
+      summaryController?.abort();
+    };
+  }, []);
 
   // Lightweight 30s KPI summary polling while tab is visible
   usePolling(refresh, 30_000, true);
@@ -162,7 +207,7 @@ export default function Home() {
       (overview?.categories?.length ? overview.categories : equipment).map((category, index) => ({
         ...category,
         icon:
-          equipment.find((item) => keyOf(item.key) === keyOf(category.key))?.icon ??
+          EQUIPMENT_ICON_BY_KEY[keyOf(category.key)] ??
           equipment[index]?.icon ??
           Activity,
       })),
@@ -214,57 +259,74 @@ export default function Home() {
         setRequestedTender({ id: tenderId, hint });
         return;
       }
+      selectRequestRef.current?.abort();
       const existing = tenders.find((item) => item.key === tenderId);
       if (existing) {
         setStandaloneTender(existing);
         return;
       }
+      const controller = new AbortController();
+      selectRequestRef.current = controller;
+      try {
+        const direct = await fetchTenderById(tenderId, controller.signal);
+        if (selectRequestRef.current === controller && !controller.signal.aborted) {
+          setStandaloneTender(direct);
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
       try {
         if (hint?.bidNumber) {
-          const res = await fetchPaginatedTenders({
-            page: 1,
-            page_size: 20,
-            q: hint.bidNumber,
-            status: "discovered",
-          });
+          const res = await fetchPaginatedTenders(
+            {
+              page: 1,
+              page_size: 20,
+              q: hint.bidNumber,
+              status: "discovered",
+            },
+            controller.signal,
+          );
           const found =
             res.items.find((item) => item.key === tenderId) ??
             res.items.find((item) => item.id === hint.bidNumber);
-          if (found) {
+          if (found && selectRequestRef.current === controller && !controller.signal.aborted) {
             setStandaloneTender(found);
             return;
           }
         }
       } catch {
-        // Fall through to full overview or synthetic shell
+        if (controller.signal.aborted) return;
       }
       try {
-        const full = await fetchFullOverview();
+        const full = await fetchFullOverview(controller.signal);
         const found = full.tenders?.find((item) => item.key === tenderId);
-        if (found) {
+        if (found && selectRequestRef.current === controller && !controller.signal.aborted) {
           setStandaloneTender(found);
           return;
         }
       } catch {
-        // Fall through to synthetic shell
+        if (controller.signal.aborted) return;
       }
-      setStandaloneTender({
-        key: tenderId,
-        id: hint?.bidNumber ?? tenderId,
-        title: hint?.title ?? "Untitled tender",
-        source: hint?.sourceName ?? "Official portal",
-        published: null,
-        deadline: hint?.closingDate ?? null,
-        url: hint?.officialUrl ?? null,
-        region: null,
-        category: null,
-        status: "review",
-        buckets: ["discovered"],
-        verification_reasons: [],
-        equipment_verification: "pending",
-        geography_verification: "pending",
-        deadline_verification: "pending",
-      });
+      if (selectRequestRef.current === controller && !controller.signal.aborted) {
+        setStandaloneTender({
+          key: tenderId,
+          id: hint?.bidNumber ?? tenderId,
+          title: hint?.title ?? "Untitled tender",
+          source: hint?.sourceName ?? "Official portal",
+          published: null,
+          deadline: hint?.closingDate ?? null,
+          url: hint?.officialUrl ?? null,
+          region: null,
+          category: null,
+          status: "review",
+          buckets: ["discovered"],
+          verification_reasons: [],
+          equipment_verification: "pending",
+          geography_verification: "pending",
+          deadline_verification: "pending",
+        });
+      }
     },
     [tenders, view],
   );

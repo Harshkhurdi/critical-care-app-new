@@ -92,6 +92,12 @@ GEM_DEDUP_SOURCES: frozenset[str] = frozenset((
     "becil",
     "hscc",
     "csir-csio",
+    "iiser-mohali",
+    "igmc-shimla",
+    "gmc-chamba",
+    "kcgmc-karnal",
+    "gmc-handwara",
+    "gmc-rudrapur",
 ))
 DISCOVERY_LAYERS: frozenset[str] = frozenset(("category", "generic_boq", "buyer_watchlist"))
 NON_QUALIFYING_PACKAGE = re.compile(

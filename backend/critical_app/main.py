@@ -38,11 +38,15 @@ from critical_app.scans import (ScanConflict, ScanMissing, assistance_action, as
 from critical_app.overview import (
     Overview,
     OverviewSummary,
+    Tender,
     TenderPage,
+    VALID_TENDER_SCOPES,
     VALID_TENDER_STATUS_FILTERS,
     read_overview,
     read_overview_summary,
+    read_tender_register,
     read_tenders_page,
+    resolve_category_keys,
     search_tenders_rich,
 )
 from critical_app.rate_contracts import router as rate_contracts_router
@@ -51,7 +55,6 @@ from critical_app.register import router as register_router
 from critical_app.scan_schedule import (
     ScheduleSettings,
     report as base_schedule_report,
-    router as schedule_router,
     settings_transaction,
     update_schedule as base_update_schedule,
 )
@@ -182,6 +185,8 @@ def list_tenders(
     status: str | None = Query(default=None),
     source: str | None = Query(default=None, max_length=180),
     region: str | None = Query(default=None, max_length=80),
+    category: str | None = Query(default=None, max_length=180),
+    scope: str | None = Query(default=None, max_length=60),
     pipeline_stage: str | None = Query(default=None),
     sort: Literal["closing_at", "published_at", "title", "source"] = Query(default="closing_at"),
     order: Literal["asc", "desc"] = Query(default="asc"),
@@ -192,6 +197,16 @@ def list_tenders(
             422,
             f"Unsupported tender status filter '{cleaned_status}'. Allowed values: {', '.join(sorted(VALID_TENDER_STATUS_FILTERS))}.",
         )
+    cleaned_scope = (scope or "").strip() or None
+    if cleaned_scope is not None and cleaned_scope not in VALID_TENDER_SCOPES:
+        raise HTTPException(
+            422,
+            f"Unsupported scope filter '{cleaned_scope}'. Allowed values: {', '.join(sorted(VALID_TENDER_SCOPES))}.",
+        )
+    try:
+        resolve_category_keys(category)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     cleaned_pipeline_stage = (pipeline_stage or "").strip() or None
     if cleaned_pipeline_stage is not None and cleaned_pipeline_stage not in VALID_PIPELINE_STAGE_FILTERS:
         raise HTTPException(
@@ -212,6 +227,8 @@ def list_tenders(
                     status=cleaned_status,
                     source=source,
                     region=region,
+                    category=category,
+                    scope=cleaned_scope,
                     pipeline_stage=cleaned_pipeline_stage,
                     sort=sort,
                     order=order,
@@ -229,8 +246,14 @@ def search_tenders(q: Annotated[str, Query(min_length=1, max_length=180)]):
         return {"ids": []}
     try:
         with database_engine().connect() as connection:
-            return {"ids": search_tenders_rich(connection, query)}
-    except SQLAlchemyError:
+            with connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(connection):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                return {"ids": search_tenders_rich(connection, query)}
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
         raise HTTPException(503, "Search is unavailable. Check database readiness.") from None
 
 
@@ -259,8 +282,25 @@ app.include_router(register_router)
 app.include_router(rate_contracts_router)
 app.include_router(bid_pipeline_router)
 app.include_router(captcha_sessions_router)
-app.include_router(schedule_router)
 app.include_router(standalone_import_router)
+
+
+@app.get("/tenders/{tender_id}", response_model=Tender)
+def get_tender(tender_id: UUID) -> Tender:
+    try:
+        with database_engine().connect() as conn:
+            with conn.begin():
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(conn):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                items = read_tender_register(conn, tender_ids=[tender_id])
+                if not items:
+                    raise HTTPException(404, "Tender not found.")
+                return items[0]
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.add_middleware(CORSMiddleware, allow_origins=configured_cors_origins(),
                    allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type"])
@@ -360,6 +400,8 @@ def overview() -> Overview:
                 if not schema_ready(conn):
                     raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
                 return read_overview(conn)
+    except HTTPException:
+        raise
     except (ValueError, SQLAlchemyError):
         raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
 

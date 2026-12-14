@@ -67,9 +67,19 @@ function AttachmentInspection({ file, onChanged }: { file: Attachment; onChanged
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
+    setError("");
     void attachmentRequest<AttachmentDetail>(`/${encodeURIComponent(file.id)}`, { signal: controller.signal })
-      .then((loaded) => { setDetail(loaded); setError(""); })
-      .catch((problem: Error) => { if (!controller.signal.aborted) setError(problem.message); });
+      .then((loaded) => {
+        if (!controller.signal.aborted) {
+          setDetail(loaded);
+          setError("");
+        }
+      })
+      .catch((problem: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(problem instanceof Error ? problem.message : "Could not load document details.");
+        }
+      });
     return () => controller.abort();
   }, [open, file.id, file.state]);
 
@@ -170,7 +180,7 @@ function AttachmentInspection({ file, onChanged }: { file: Attachment; onChanged
           onClick={() => void review("retry_retrieval")}>Retry eligible retrieval</button> : null}
       </div>
     </fieldset> : null}
-    {detail?.review_decisions?.length ? <ul>{detail.review_decisions.map((entry) => <li key={`${entry.reviewed_at}:${entry.action}`}>
+    {detail?.review_decisions?.length ? <ul>{detail.review_decisions.map((entry, index) => <li key={`${entry.reviewed_at}:${entry.action}:${index}`}>
       {labelOf(entry.action)} · {entry.note}
     </li>)}</ul> : null}
   </details>;
@@ -182,6 +192,7 @@ export function AttachmentMonitor() {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -203,6 +214,7 @@ export function AttachmentMonitor() {
 
   async function act(action: Action) {
     setBusy(true);
+    setActionError("");
     setNotice("");
     try {
       const result = await attachmentRequest<{ added: number; queued: number; inspected?: number; resolved?: number }>("/actions", {
@@ -218,7 +230,7 @@ export function AttachmentMonitor() {
       }
       setRevision((value) => value + 1);
     } catch (problem) {
-      setNotice(problem instanceof Error ? problem.message : "The attachment action failed.");
+      setActionError(problem instanceof Error ? problem.message : "The attachment action failed.");
     } finally {
       setBusy(false);
     }
@@ -230,6 +242,7 @@ export function AttachmentMonitor() {
         disabled={busy || !snapshot} onClick={() => void act(action)}>{label}</button>)}
         {error ? <button className="button" type="button" onClick={() => setRevision((value) => value + 1)}>Refresh status</button> : null}</div>
       {error ? <p className="panel-note" role="alert">{error}</p> : null}
+      {actionError ? <p className="panel-note" role="alert">{actionError}</p> : null}
       {notice ? <p className="panel-note" role="status">{notice}</p> : null}
       {snapshot ? <div className="attachment-stats-wrap">
         <dl className="attachment-headline-stats">

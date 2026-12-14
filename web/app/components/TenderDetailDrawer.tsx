@@ -4,6 +4,7 @@ import { ArrowUpRight, CalendarPlus, Check, Sparkles, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { InlineBanner, labelOf, safeSource } from "../dashboard-ui";
 import {
+  ApiError,
   PIPELINE_STAGE_OPTIONS,
   fetchTenderPipeline,
   formatInr,
@@ -74,7 +75,7 @@ function emptyChecklist(raw?: BidChecklist | null): Required<BidChecklist> {
 function initialFormFromTender(tender: Tender): PipelineFormState {
   const summary = tender.pipeline;
   return {
-    stage: normalizeDisplayStage(summary?.pipeline_stage),
+    stage: summary?.pipeline_stage ?? "none",
     emdAmount: summary?.emd_amount_inr != null ? String(summary.emd_amount_inr) : "",
     emdExempt: Boolean(summary?.emd_exempt),
     estimatedValue: summary?.estimated_value_inr != null ? String(summary.estimated_value_inr) : "",
@@ -90,7 +91,7 @@ function initialFormFromTender(tender: Tender): PipelineFormState {
 
 function formFromRecord(record: TenderPipelineRecord): PipelineFormState {
   return {
-    stage: normalizeDisplayStage(record.pipeline_stage),
+    stage: record.pipeline_stage ?? "none",
     emdAmount: record.emd_amount_inr != null ? String(record.emd_amount_inr) : "",
     emdExempt: Boolean(record.emd_exempt),
     estimatedValue: record.estimated_value_inr != null ? String(record.estimated_value_inr) : "",
@@ -136,6 +137,8 @@ export function TenderDetailDrawer({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const userEditedRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const formIdPrefix = useId();
   const tenderKey = tender.key ?? null;
 
@@ -174,7 +177,7 @@ export function TenderDetailDrawer({
     const onPointerUp = (event: PointerEvent) => {
       if (pressedOutside && isOutside(event)) {
         dialog.close();
-        onClose();
+        onCloseRef.current();
       }
       pressedOutside = false;
     };
@@ -185,7 +188,7 @@ export function TenderDetailDrawer({
       dialog.removeEventListener("pointerdown", onPointerDown);
       dialog.removeEventListener("pointerup", onPointerUp);
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     userEditedRef.current = false;
@@ -222,6 +225,10 @@ export function TenderDetailDrawer({
       })
       .catch((error) => {
         if (controller.signal.aborted || isAbortError(error)) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setPipelineLoadError("");
+          return;
+        }
         setPipelineLoadError(
           error instanceof Error
             ? error.message
@@ -518,14 +525,19 @@ export function TenderDetailDrawer({
               </span>
               <div className="stage-pill-group" role="group" aria-label="Bid status">
                 {PIPELINE_STAGE_OPTIONS.map((opt) => {
-                  const active = form.stage === opt.value;
+                  const normalizedStage = normalizeDisplayStage(form.stage);
+                  const active = normalizedStage === opt.value;
                   return (
                     <button
                       key={opt.value}
                       type="button"
                       className={`stage-pill${active ? " is-active" : ""}`}
                       aria-pressed={active}
-                      onClick={() => updateField("stage", opt.value)}
+                      onClick={() => {
+                        if (normalizedStage !== opt.value) {
+                          updateField("stage", opt.value);
+                        }
+                      }}
                     >
                       {opt.label}
                     </button>

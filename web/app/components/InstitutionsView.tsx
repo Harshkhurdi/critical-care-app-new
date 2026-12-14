@@ -26,6 +26,7 @@ import {
   launchInteractiveSourceCheck,
   parentConnectorLabel,
 } from "../lib/api";
+import { displayedDeadline } from "../lib/format";
 import type {
   AssistanceTask,
   CoverageMode,
@@ -578,7 +579,7 @@ export function InstitutionsView({
                           <div className="inst-tender-meta">
                             <code className="cell-mono">{tender.id}</code>
                             <span>{tender.source}</span>
-                            {tender.deadline ? <span>Deadline {tender.deadline}</span> : null}
+                            <span>{displayedDeadline(tender)}</span>
                           </div>
                         </li>
                       ))}

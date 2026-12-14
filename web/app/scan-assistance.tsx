@@ -129,6 +129,8 @@ export function ScanAssistance({
 
   const onTasksChangedRef = useRef(onTasksChanged);
   onTasksChangedRef.current = onTasksChanged;
+  const tasksRef = useRef<AssistanceTask[] | null>(null);
+  tasksRef.current = tasks;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -167,39 +169,50 @@ export function ScanAssistance({
   useEffect(() => {
     if (!activeSessionIds) return;
     const ids = activeSessionIds.split(",").filter(Boolean);
+    const controller = new AbortController();
     let stopped = false;
+    let inFlight = false;
 
     async function pollAll() {
-      if (document.visibilityState !== "visible") return;
-      let anyBecameResolved = false;
-      for (const id of ids) {
-        if (stopped) return;
-        try {
-          const polled = await pollCaptchaSession(id);
-          if (stopped) return;
-          setTasks((previous) => {
-            if (!previous) return previous;
-            return previous.map((task) => {
-              if (task.id !== id) return task;
-              if (polled.session_state === "resolved" && task.status !== "resolved") {
-                anyBecameResolved = true;
-              }
-              return {
-                ...task,
-                session_state: polled.session_state,
-                session_message: polled.session_message,
-                session_updated_at: polled.session_updated_at,
-                status: polled.session_state === "resolved" ? "resolved" : task.status,
-              };
+      if (stopped || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      try {
+        let anyBecameResolved = false;
+        for (const id of ids) {
+          if (stopped || controller.signal.aborted) return;
+          try {
+            const polled = await pollCaptchaSession(id, controller.signal);
+            if (stopped || controller.signal.aborted) return;
+
+            const existingTask = tasksRef.current?.find((task) => task.id === id);
+            if (polled.session_state === "resolved" && existingTask?.status !== "resolved") {
+              anyBecameResolved = true;
+            }
+
+            setTasks((previous) => {
+              if (!previous) return previous;
+              return previous.map((task) =>
+                task.id === id
+                  ? {
+                      ...task,
+                      session_state: polled.session_state,
+                      session_message: polled.session_message,
+                      session_updated_at: polled.session_updated_at,
+                      status: polled.session_state === "resolved" ? "resolved" : task.status,
+                    }
+                  : task,
+              );
             });
-          });
-        } catch {
-          // Transient poll failures are ignored while the active loop continues
+          } catch {
+            // Transient poll failures are ignored while the active loop continues
+          }
         }
-      }
-      if (anyBecameResolved && !stopped) {
-        setNotice("CAPTCHA session resolved and scan checkpoint updated.");
-        setRevision((value) => value + 1);
+        if (anyBecameResolved && !stopped) {
+          setNotice("CAPTCHA session resolved and scan checkpoint updated.");
+          setRevision((value) => value + 1);
+        }
+      } finally {
+        inFlight = false;
       }
     }
 
@@ -209,6 +222,7 @@ export function ScanAssistance({
 
     return () => {
       stopped = true;
+      controller.abort();
       window.clearInterval(interval);
     };
   }, [activeSessionIds]);

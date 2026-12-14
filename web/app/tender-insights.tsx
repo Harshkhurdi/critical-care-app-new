@@ -178,7 +178,7 @@ export function TenderInsights({ refreshKey = 0 }: { refreshKey?: number }) {
             <td className="num-col">{count(stage.calls)}</td>
             <td className={`num-col${stage.failures ? "" : " num-muted"}`}>{count(stage.failures)}</td>
             <td className={`num-col${stage.retried_calls ? "" : " num-muted"}`}>{count(stage.retried_calls)}</td>
-            <td className="num-col">{(stage.duration_us / stage.calls / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} ms</td>
+            <td className="num-col">{stage.calls > 0 ? `${(stage.duration_us / stage.calls / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} ms` : "—"}</td>
             <td className="num-col">{stage.byte_length === null ? "—" : `${(stage.byte_length / 1024).toLocaleString("en-IN", { maximumFractionDigits: 2 })} KiB`}</td>
           </tr>)}</tbody>
         </table>

@@ -94,7 +94,7 @@ function ProtectedOriginals({ pinnedCount, refreshStorage }: { pinnedCount: numb
     setBusy(true);
     setError("");
     try {
-      if (document) await api(`/documents/${document.digest}/pin`, send("PUT", { pinned: !document.pinned }));
+      if (document) await api(`/documents/${encodeURIComponent(document.digest)}/pin`, send("PUT", { pinned: !document.pinned }));
       const page = api<Originals>(`/documents?offset=${next}&limit=${originalsPerPage}`);
       if (document) {
         const [updated] = await Promise.all([page, refreshStorage()]);
@@ -200,7 +200,11 @@ export function StorageSettings() {
             <h3 className="storage-section-title">Storage inspection</h3>
             <div className="storage-disclosures">
               {storage.protected_documents.pinned_count !== undefined ? <ProtectedOriginals pinnedCount={storage.protected_documents.pinned_count}
-                refreshStorage={async () => setStorage(await api<Storage>())} /> : null}
+                refreshStorage={async () => {
+                  const updated = await api<Storage>();
+                  setStorage(updated);
+                  setSettings(updated.settings);
+                }} /> : null}
               {storage.postgres_diagnostics ? <PostgresStorage diagnostics={storage.postgres_diagnostics} /> : null}
               {storage.daily_samples?.length ? <details><summary>Daily storage measurements</summary><ul className="checks">
                 {storage.daily_samples.map((sample) => <li key={sample.observed_at}><div>
@@ -297,7 +301,7 @@ export function StorageSettings() {
             </ol>
             {storage.last_reset ? <div role="status"><strong>Last verified reset</strong>
               <p>{date.format(new Date(storage.last_reset.completed_at))} · {size(storage.last_reset.file_bytes_removed)} of managed files removed</p>
-              <ul>{storage.last_reset.steps.map((step) => <li key={step}>{step}</li>)}</ul>
+              <ul>{storage.last_reset.steps.map((step, index) => <li key={`${step}:${index}`}>{step}</li>)}</ul>
               {storage.last_reset.backup_file ? <p>Backup saved as {storage.last_reset.backup_file}</p> : null}
             </div> : null}
           </details>

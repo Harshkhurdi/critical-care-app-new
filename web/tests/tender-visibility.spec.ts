@@ -23,6 +23,56 @@ async function mockStatus(page: Page) {
   await page.route("**/backend/scans/latest", (route) => route.fulfill({ json: { scan: null } }));
   await page.route("**/backend/overview/summary", (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
   await page.route("**/backend/tenders?*", (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
+  await page.route("**/backend/pipeline/summary", (route) =>
+    route.fulfill({
+      json: {
+        stage_counts: {
+          shortlisted: 0,
+          preparing_docs: 0,
+          submitted: 0,
+          won: 0,
+          lost: 0,
+          no_bid: 0,
+        },
+        active_count: 0,
+        total_active_emd_inr: 0,
+        total_active_estimated_value_inr: 0,
+        total_active_quoted_value_inr: 0,
+        upcoming_events_7d: 0,
+        upcoming_deadlines: [],
+      },
+    }),
+  );
+  await page.route("**/backend/tenders/*/pipeline", (route) => {
+    const parts = route.request().url().split("/");
+    const tenderId = parts[parts.length - 2] || candidate.key;
+    return route.fulfill({
+      json: {
+        tender_id: tenderId,
+        pipeline_stage: "none",
+        emd_amount_inr: null,
+        emd_exempt: false,
+        estimated_value_inr: null,
+        quoted_value_inr: null,
+        pre_bid_meeting_at: null,
+        pre_bid_location: null,
+        assigned_owner: null,
+        internal_notes: null,
+        costing_notes: null,
+        checklist_json: {
+          tech_specs_checked: false,
+          oem_maf_ready: false,
+          emd_arranged: false,
+          boq_priced: false,
+          docs_uploaded: false,
+        },
+        created_at: null,
+        updated_at: null,
+        suggested_emd_inr: null,
+        suggested_pre_bid_at: null,
+      },
+    });
+  });
 }
 
 test("matches status tabs with the live overview response", async ({ page, request }) => {

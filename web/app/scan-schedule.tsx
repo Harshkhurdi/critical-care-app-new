@@ -382,11 +382,11 @@ export function ScanSchedule() {
             {settings.next_due_at || settings.last_enqueued_at ? (
               <div className="schedule-meta">
                 {settings.next_due_at ? (
-                  <span>Next scheduled scan {date.format(new Date(settings.next_due_at))} IST</span>
+                  <span>Next scheduled scan {formatTimestamp(settings.next_due_at)}</span>
                 ) : null}
                 {settings.last_enqueued_at ? (
                   <span>
-                    Last scheduled scan queued {date.format(new Date(settings.last_enqueued_at))} IST
+                    Last scheduled scan queued {formatTimestamp(settings.last_enqueued_at)}
                   </span>
                 ) : null}
               </div>

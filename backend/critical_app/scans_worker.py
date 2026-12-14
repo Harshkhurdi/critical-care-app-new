@@ -583,6 +583,7 @@ def main():
         stop.set()
         thread.join(timeout=6)
         verification.join(timeout=6)
+        maintenance.join(timeout=6)
         try:
             with transaction() as conn:
                 conn.execute('DELETE FROM scan_workers WHERE id=%s', (worker_id,))

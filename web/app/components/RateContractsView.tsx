@@ -216,7 +216,7 @@ export function RateContractsView() {
               <CalendarClock size={15} aria-hidden />
             </span>
           </div>
-          <div className="metric-value" style={{ fontSize: "15px", marginBlockStart: "10px" }}>
+          <div className="metric-value metric-value-compact-date">
             {data?.last_refreshed_at ? submissionTime(data.last_refreshed_at) : "Not yet synced"}
           </div>
           <p>Official HMSCL catalogue sync timestamp</p>

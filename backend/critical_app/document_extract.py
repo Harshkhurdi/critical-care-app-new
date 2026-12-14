@@ -343,14 +343,46 @@ def pdf_sections(blob, allow_ocr=True):
     return sections, notes, layout_fields, destinations
 
 
+def _validate_ooxml_entries(entries, *, max_entries, container_label):
+    names = [entry.filename for entry in entries]
+    if len(names) > max_entries or len({name.casefold() for name in names}) != len(names) or any(
+        stat.S_ISLNK((entry.external_attr >> 16) & 0o170000)
+        or "\x00" in entry.filename
+        or "\\" in entry.filename
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry.filename)
+        or PurePosixPath(entry.filename).is_absolute()
+        or ".." in PurePosixPath(entry.filename).parts
+        or (PurePosixPath(entry.filename).parts and ":" in PurePosixPath(entry.filename).parts[0])
+        for entry in entries
+    ):
+        raise ValueError(f"The {container_label} archive has an unexpected layout.")
+    if any(
+        name.rstrip(" .").casefold().endswith(("vbaproject.bin", "vbadata.xml"))
+        or any(
+            part.rstrip(" .").casefold() in {"macros", "vba", "_vba_project", "_vba_project_cur", "vba_project"}
+            for part in PurePosixPath(name).parts
+        )
+        for name in names
+    ):
+        raise ValueError(f"The {container_label} document contains a macro project.")
+
+
 def _iter_workbook_sheets(blob, kind, max_columns=MAX_COLUMNS):
     if kind == "csv":
         yield 1, "CSV", None, csv.reader(io.StringIO(blob.decode("utf-8-sig")))
     elif kind == "xlsx":
         with ZipFile(io.BytesIO(blob)) as archive:
             members = archive.infolist()
-            if len(members) > 300 or sum(member.file_size for member in members) > 40 * 1024 * 1024:
+            _validate_ooxml_entries(members, max_entries=300, container_label="Workbook")
+            total_size = sum(member.file_size for member in members)
+            total_compressed = sum(max(0, member.compress_size) for member in members)
+            if total_size > 40 * 1024 * 1024:
                 raise ValueError("Expanded workbook exceeds the local processing budget.")
+            if (total_size >= 1024 * 1024 and (total_compressed <= 0 or (total_size / total_compressed) > ZIP_MAX_COMPRESSION_RATIO)) or any(
+                member.file_size >= 1024 * 1024 and (member.compress_size <= 0 or (member.file_size / member.compress_size) > ZIP_MAX_COMPRESSION_RATIO)
+                for member in members
+            ):
+                raise ValueError("Expanded workbook exceeds the safe compression ratio budget.")
         book = openpyxl.load_workbook(io.BytesIO(blob), read_only=True, data_only=True, keep_links=False)
         try:
             for index, sheet in enumerate(book.worksheets, 1):
@@ -903,20 +935,17 @@ def extract_docx_passive(blob, *, max_text=MAX_TEXT):
     try:
         with ZipFile(io.BytesIO(blob), "r") as archive:
             entries = archive.infolist()
-            names = [entry.filename for entry in entries]
-            if len(names) > 500 or len(set(names)) != len(names) or any(
-                "\x00" in name or "\\" in name or PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts
-                for name in names
-            ):
-                raise ValueError("The Word archive has an unexpected layout.")
-            if any(name.casefold().endswith("vbaproject.bin") for name in names):
-                raise ValueError("The Word document contains a macro project.")
+            _validate_ooxml_entries(entries, max_entries=500, container_label="Word")
             try:
                 main = archive.getinfo("word/document.xml")
             except KeyError as exc:
                 raise ValueError("The Word archive does not contain word/document.xml.") from exc
             if main.file_size > DOCX_XML_LIMIT or main.flag_bits & 1:
                 raise ValueError("The Word document body is encrypted or exceeds the extraction limit.")
+            if main.file_size >= 1024 * 1024 and (
+                main.compress_size <= 0 or (main.file_size / main.compress_size) > ZIP_MAX_COMPRESSION_RATIO
+            ):
+                raise ValueError("The Word document exceeds the safe compression ratio limit.")
             with archive.open(main, "r") as entry:
                 contents = entry.read(DOCX_XML_LIMIT + 1)
             if len(contents) > DOCX_XML_LIMIT:
@@ -950,9 +979,12 @@ def extract_docx_passive(blob, *, max_text=MAX_TEXT):
 
 
 def _validate_zip_member_path(name):
-    if not name or "\x00" in name or "\\" in name:
+    if not name or "\\" in name or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise ValueError("ZIP archive contains an unsafe or path-traversal entry.")
     if name.startswith("/") or PurePosixPath(name).is_absolute():
+        raise ValueError("ZIP archive contains an unsafe or path-traversal entry.")
+    raw_segments = name.split("/")
+    if any(seg in {"..", ""} for seg in raw_segments) or raw_segments[-1] == ".":
         raise ValueError("ZIP archive contains an unsafe or path-traversal entry.")
     parts = PurePosixPath(name).parts
     if not parts or any(part in {"..", ""} for part in parts) or ":" in parts[0]:
@@ -986,12 +1018,15 @@ def extract_zip_archive(
                 raise ValueError(f"ZIP archive exceeds the {max_members}-member safety limit.")
             seen_paths = set()
             declared_total = 0
+            declared_compress_total = 0
             validated_entries = []
             for info in infos:
                 mode = (info.external_attr >> 16) & 0o170000
                 if stat.S_ISLNK(mode):
                     raise ValueError("ZIP archive contains a symbolic link entry.")
                 if info.is_dir():
+                    if info.file_size > 0:
+                        raise ValueError("ZIP archive contains an unexpected directory payload.")
                     _validate_zip_member_path(info.filename.rstrip("/") or ".")
                     continue
                 clean_path = _validate_zip_member_path(info.filename)
@@ -1002,17 +1037,23 @@ def extract_zip_archive(
                 if info.file_size > max_member_bytes:
                     raise ValueError("ZIP member exceeds the per-file uncompressed size limit.")
                 declared_total += info.file_size
+                declared_compress_total += max(0, info.compress_size)
                 if declared_total > max_uncompressed_bytes:
                     raise ValueError("ZIP archive exceeds the total uncompressed byte limit.")
                 if info.file_size >= 1024 * 1024:
                     if info.compress_size <= 0 or (info.file_size / info.compress_size) > max_compression_ratio:
                         raise ValueError("ZIP archive exceeds the safe compression ratio limit.")
                 validated_entries.append((clean_path, info))
+            if declared_total >= 1024 * 1024 and (
+                declared_compress_total <= 0 or (declared_total / declared_compress_total) > max_compression_ratio
+            ):
+                raise ValueError("ZIP archive exceeds the safe compression ratio limit.")
 
             extracted_members = []
             skipped_members = []
             merged = {"items": [], "fields": {}, "field_excerpts": {}, "destinations": [], "package_signals": [], "notes": []}
             actual_total_bytes = 0
+            actual_compress_total = 0
             all_members_complete = True
 
             for clean_path, info in validated_entries:
@@ -1027,14 +1068,20 @@ def extract_zip_archive(
                     continue
                 ext = posix.suffix.casefold().lstrip(".")
                 lower_name = posix.name.casefold()
-                if ext in ZIP_BLOCKED_EXTENSIONS or lower_name in {"vbaproject.bin", "macros"} or any(
-                    part.casefold() in OLE2_MACRO_STORAGES for part in posix.parts[:-1]
+                stripped_name = posix.name.rstrip(" .").casefold()
+                stripped_ext = stripped_name.rsplit(".", 1)[-1] if "." in stripped_name else ""
+                if (
+                    ext in ZIP_BLOCKED_EXTENSIONS
+                    or stripped_ext in ZIP_BLOCKED_EXTENSIONS
+                    or lower_name in (OLE2_MACRO_STORAGES | {"vbaproject.bin", "vbadata.xml"})
+                    or stripped_name in (OLE2_MACRO_STORAGES | {"vbaproject.bin", "vbadata.xml"})
+                    or any(part.rstrip(" .").casefold() in OLE2_MACRO_STORAGES for part in posix.parts[:-1])
                 ):
                     skipped_members.append({"path": clean_path, "reason": "macro_or_script_blocked"})
                     merged["notes"].append("Macro-enabled or script ZIP member was blocked.")
                     all_members_complete = False
                     continue
-                if ext in ZIP_NESTED_ARCHIVE_EXTENSIONS:
+                if ext in ZIP_NESTED_ARCHIVE_EXTENSIONS or stripped_ext in ZIP_NESTED_ARCHIVE_EXTENSIONS:
                     skipped_members.append({"path": clean_path, "reason": "nested_archive_skipped"})
                     merged["notes"].append("Nested archive member was skipped.")
                     all_members_complete = False
@@ -1057,8 +1104,13 @@ def extract_zip_archive(
                             raise ValueError("ZIP archive decompressed data exceeds the local safety budget.")
                 member_bytes = bytes(buf)
                 actual_total_bytes += len(member_bytes)
+                actual_compress_total += max(0, info.compress_size)
                 if len(member_bytes) >= 1024 * 1024 and (
                     info.compress_size <= 0 or (len(member_bytes) / info.compress_size) > max_compression_ratio
+                ):
+                    raise ValueError("ZIP archive exceeds the safe compression ratio limit.")
+                if actual_total_bytes >= 1024 * 1024 and (
+                    actual_compress_total <= 0 or (actual_total_bytes / actual_compress_total) > max_compression_ratio
                 ):
                     raise ValueError("ZIP archive exceeds the safe compression ratio limit.")
                 if not member_bytes:
@@ -1375,7 +1427,7 @@ def doc_findings(blob):
         entries = [entry for entry in container.dirlist if entry.etype in (1, 2, 5)]
         if len(entries) > 500:
             raise ValueError("The legacy Word container has an unexpected layout.")
-        names = {entry.name.casefold() for entry in entries}
+        names = {entry.name.strip().casefold() for entry in entries}
         if names & OLE2_MACRO_STORAGES:
             raise ValueError("The legacy Word document contains a macro project.")
         if "encryptedpackage" in names:

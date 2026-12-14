@@ -51,6 +51,8 @@ def report(conn):
         row = cur.execute("""SELECT frequency,mode,local_time,weekday,regions,next_due_at,last_enqueued_at,
             coalesce(frequency<>'off' AND next_due_at<=clock_timestamp(),false) AS due_waiting
             FROM local_scan_schedule WHERE id""").fetchone()
+    if row is None:
+        raise HTTPException(503, 'Local scan schedule is not initialized. Run local setup.')
     regions = list(row['regions']) if row.get('regions') else None
     return {**row, 'regions': regions, 'local_time': row['local_time'].strftime('%H:%M'), 'timezone': SCHEDULE_ZONE.key}
 
@@ -77,6 +79,8 @@ def update_schedule(settings: ScheduleSettings, request: Request):
     with settings_transaction() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             row = cur.execute('SELECT *,clock_timestamp() AS clock FROM local_scan_schedule WHERE id FOR UPDATE').fetchone()
+        if row is None:
+            raise HTTPException(503, 'Local scan schedule is not initialized. Run local setup.')
         regions_val = settings.regions if settings.mode == 'comprehensive' and settings.regions else None
         if settings.frequency != 'off':
             available = regional_scan_plan(conn, regions_val) if regions_val else mode_plans(conn, settings.mode)

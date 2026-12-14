@@ -23,7 +23,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useState, type ReactNode, type RefObject } from "react";
 import { Badge, TextLink, type Tone } from "../dashboard-ui";
 import { timeFormat } from "../lib/format";
 import type { Health, NavLink, NavViewKey } from "../lib/types";
@@ -201,63 +201,66 @@ export function NavigationShell({
           className={`top-nav ${mobile ? "top-nav-open" : ""}`}
         >
           <div className="top-nav-inner">
-            {navGroups.map((group) => (
-              <div className="top-nav-group" key={group}>
-                <p className="top-nav-group-label">{group}</p>
-                <ul className="top-nav-links">
-                  {navigation
-                    .filter((item) => item.group === group)
-                    .map(({ key, label, icon: Icon }) => {
-                      const showPipelineBadge =
-                        key === "pipeline" &&
-                        typeof pipelineActiveCount === "number" &&
-                        pipelineActiveCount > 0;
-                      const showCaptchaBadge = key === "assistance" && openCaptchaCount > 0;
-                      const showScanLive = key === "scan-monitor" && activeScanRunning;
-                      const showReviewBadge =
-                        key === "review-queue" && typeof reviewCount === "number" && reviewCount > 0;
-                      return (
-                        <li key={key}>
-                          <a
-                            href={`#${key}`}
-                            aria-current={view === key ? "page" : undefined}
-                            onClick={() => setMobile(false)}
-                          >
-                            <Icon size={14} strokeWidth={1.8} aria-hidden />
-                            <span className="top-nav-label">{label}</span>
-                            {showPipelineBadge ? (
-                              <span
-                                className="nav-badge nav-badge-teal"
-                                aria-label={`${pipelineActiveCount} tracked in bid pipeline`}
-                              >
-                                {pipelineActiveCount}
-                              </span>
-                            ) : null}
-                            {showScanLive ? (
-                              <span className="nav-badge nav-badge-live" aria-label="Active scan running">
-                                <span className="nav-badge-dot" aria-hidden="true" />
-                                Live
-                              </span>
-                            ) : null}
-                            {showCaptchaBadge ? (
-                              <span
-                                className="nav-badge nav-badge-warn"
-                                aria-label={`${openCaptchaCount} open CAPTCHA tasks`}
-                              >
-                                {openCaptchaCount}
-                              </span>
-                            ) : null}
-                            {showReviewBadge ? (
-                              <span className="nav-badge" aria-label={`${reviewCount} pending review`}>
-                                {reviewCount}
-                              </span>
-                            ) : null}
-                          </a>
-                        </li>
-                      );
-                    })}
-                </ul>
-              </div>
+            {navGroups.map((group, groupIndex) => (
+              <Fragment key={group}>
+                {groupIndex > 0 ? <span className="top-nav-sep" aria-hidden="true" /> : null}
+                <div className="top-nav-group">
+                  <p className="top-nav-group-label">{group}</p>
+                  <ul className="top-nav-links">
+                    {navigation
+                      .filter((item) => item.group === group)
+                      .map(({ key, label, icon: Icon }) => {
+                        const showPipelineBadge =
+                          key === "pipeline" &&
+                          typeof pipelineActiveCount === "number" &&
+                          pipelineActiveCount > 0;
+                        const showCaptchaBadge = key === "assistance" && openCaptchaCount > 0;
+                        const showScanLive = key === "scan-monitor" && activeScanRunning;
+                        const showReviewBadge =
+                          key === "review-queue" && typeof reviewCount === "number" && reviewCount > 0;
+                        return (
+                          <li key={key}>
+                            <a
+                              href={`#${key}`}
+                              aria-current={view === key ? "page" : undefined}
+                              onClick={() => setMobile(false)}
+                            >
+                              <Icon size={14} strokeWidth={1.8} aria-hidden />
+                              <span className="top-nav-label">{label}</span>
+                              {showPipelineBadge ? (
+                                <span
+                                  className="nav-badge nav-badge-teal"
+                                  aria-label={`${pipelineActiveCount} tracked in bid pipeline`}
+                                >
+                                  {pipelineActiveCount}
+                                </span>
+                              ) : null}
+                              {showScanLive ? (
+                                <span className="nav-badge nav-badge-live" aria-label="Active scan running">
+                                  <span className="nav-badge-dot" aria-hidden="true" />
+                                  Live
+                                </span>
+                              ) : null}
+                              {showCaptchaBadge ? (
+                                <span
+                                  className="nav-badge nav-badge-warn"
+                                  aria-label={`${openCaptchaCount} open CAPTCHA tasks`}
+                                >
+                                  {openCaptchaCount}
+                                </span>
+                              ) : null}
+                              {showReviewBadge ? (
+                                <span className="nav-badge" aria-label={`${reviewCount} pending review`}>
+                                  {reviewCount}
+                                </span>
+                              ) : null}
+                            </a>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                </div>
+              </Fragment>
             ))}
           </div>
         </nav>
