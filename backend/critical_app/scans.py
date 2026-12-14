@@ -101,6 +101,7 @@ def mode_plans(conn, mode):
                 expanded = planner()
                 if getattr(adapter, 'deep_replaces_quick', False) and expanded:
                     pages = list(expanded)
+                    planned_keys = {page.key for page in pages}
                     deep_has_extra_pages = deep_has_extra_pages or pages != quick
                 else:
                     for page in expanded:
@@ -108,6 +109,13 @@ def mode_plans(conn, mode):
                             pages.append(page)
                             planned_keys.add(page.key)
                             deep_has_extra_pages = True
+            archive_planner = getattr(adapter, 'plan_archive', None)
+            if archive_planner is not None:
+                for page in archive_planner():
+                    if page.key not in planned_keys:
+                        pages.append(page)
+                        planned_keys.add(page.key)
+                        deep_has_extra_pages = True
         elif mode == 'verify' and hasattr(adapter, 'plan_verify') and hasattr(adapter, 'persist_verify'):
             pages = adapter.plan_verify(conn)
         else:
@@ -572,6 +580,8 @@ def reconciliation_plan(source):
     supported = {p.key:p for p in adapter.plan()}
     if hasattr(adapter,'plan_deep'):
         supported.update((p.key,p) for p in adapter.plan_deep())
+    if hasattr(adapter,'plan_archive'):
+        supported.update((p.key,p) for p in adapter.plan_archive())
     if hasattr(adapter,'accepts_page'):
         from critical_app.adapters import PageSpec
         for saved in pages:

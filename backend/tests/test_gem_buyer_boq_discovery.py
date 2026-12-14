@@ -303,7 +303,8 @@ def test_gem_preserves_all_existing_checkpoints_and_adds_categories_boq_and_buye
     assert len({p.key for p in plans}) == len(plans)
     assert len({p.number for p in plans}) == len(plans)
     assert plans[0].key == f"deep:regional-icu-ventilators-v2:w0:{start.isoformat()}:{(start + timedelta(days=29)).isoformat()}:1"
-    assert plans[0].number == 1001
+    assert plans[0].number == gem.encode_regional_page_number(1, 0, 1)
+    assert adapter.accepts_page(PageSpec(plans[0].key, 1001, plans[0].url))
     for page in plans:
         assert adapter.accepts_page(page)
         pos = adapter.regional_position(page)

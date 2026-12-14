@@ -8,6 +8,7 @@ fi
 ROOT="$(cd "$(dirname "$_LOCAL_SH")/.." && pwd -P)"
 RUNTIME="$ROOT/.runtime"
 export CRITICALCARE_RUNTIME_DIR="$RUNTIME"
+export PLAYWRIGHT_BROWSERS_PATH="$RUNTIME/playwright"
 if [[ -z "${TESSDATA_PREFIX:-}" && -s "$RUNTIME/tessdata/eng.traineddata" ]]; then
   export TESSDATA_PREFIX="$RUNTIME/tessdata"
 fi
@@ -22,6 +23,8 @@ export DATABASE_URL=postgresql+psycopg:///criticalcare
 export NEXT_TELEMETRY_DISABLED=1
 WEB_PORT="${CRITICALCARE_WEB_PORT:-3010}"
 API_PORT="${CRITICALCARE_API_PORT:-8775}"
+export CRITICALCARE_WEB_PORT="$WEB_PORT"
+export CRITICALCARE_API_PORT="$API_PORT"
 WEB_URL="http://127.0.0.1:${WEB_PORT}"
 API_URL="http://127.0.0.1:${API_PORT}"
 

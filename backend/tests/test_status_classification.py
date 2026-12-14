@@ -690,8 +690,8 @@ def test_human_review_buyer_clarification_and_external_blocked_separation(test_s
         )
         # External blocked via manual_only source without automatic route
         t_ext_manual = _seed_tender(
-            conn, reference="MAN-001", source_key="pgimer-chandigarh", source_name="PGIMER Chandigarh",
-            source_url="https://pgimer.edu.in/tenders", url="https://pgimer.edu.in/tenders/1",
+            conn, reference="MAN-001", source_key="ireps", source_name="Indian Railways eProcurement",
+            source_url="https://www.ireps.gov.in/", url="https://www.ireps.gov.in/tenders/1",
             source_status="manual_only", with_official_doc=False, job_state=None,
         )
         # External blocked via blocked host in scan_hosts

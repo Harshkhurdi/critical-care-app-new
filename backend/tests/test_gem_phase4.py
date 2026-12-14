@@ -5,7 +5,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from critical_app.adapters import gem, gem_global
-from critical_app.adapters.types import FetchError
+from critical_app.adapters.types import FetchError, PageSpec
 from critical_app.document_extract import GeMDeliveryContext, bind_gem_delivery_items, equipment_category, extract_sections, gem_item_name
 from tests.test_gem import results, row
 
@@ -89,7 +89,8 @@ def test_advanced_boq_search_preserves_existing_checkpoints_and_verifies_control
     adapter = gem.GeMAdapter()
     plans = adapter.plan_comprehensive(date(2026, 11, 25))
     assert plans[0].key == "deep:regional-icu-ventilators-v2:w0:2026-11-25:2026-12-24:1"
-    assert plans[0].number == 1001
+    assert plans[0].number == gem.encode_regional_page_number(1, 0, 1)
+    assert adapter.accepts_page(PageSpec(plans[0].key, 1001, plans[0].url))
     assert len(set(page.number for page in plans)) == len(plans)
     page = next(page for page in plans if page.key.startswith("deep:regional-boq-medical-equipment:"))
     query, _, start, end, ordinal = adapter.regional_position(page)

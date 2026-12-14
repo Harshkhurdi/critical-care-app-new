@@ -14,6 +14,9 @@ done
 echo "Installing project-local Python and backend packages"
 uv python install 3.12 --no-bin
 (cd "$ROOT/backend" && uv sync --locked --python 3.12)
+echo "Ensuring Playwright Chromium runtime is installed in .runtime/playwright"
+mkdir -p "$RUNTIME/playwright"
+PLAYWRIGHT_BROWSERS_PATH="$RUNTIME/playwright" "$ROOT/backend/.venv/bin/playwright" install chromium
 if [[ ! -s "${TESSDATA_PREFIX:-$RUNTIME/tessdata}/eng.traineddata" &&
       ! -s /opt/homebrew/share/tessdata/eng.traineddata && ! -s /usr/local/share/tessdata/eng.traineddata ]]; then
   echo "Preparing English language data for local OCR"

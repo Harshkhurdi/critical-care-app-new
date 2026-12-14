@@ -300,27 +300,38 @@ def test_phase12_87_requirement_matrix_and_dec6_audit_integrity(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] == "2026-12-06"
 
-    for key in ("pilbs-mohali", "aiims-bathinda", "tmc", "hbch-punjab", "esic", "esic-baddi", "esic-rudrapur"):
-        assert audits[key]["classification"] == "permission_required"
-        assert audits[key]["checked_date"] == "2026-12-06"
+    for key in ("pilbs-mohali", "aiims-bathinda", "bps-gmc"):
+        assert audits[key]["classification"] == "automated_partial"
+        assert audits[key]["checked_date"] == "2026-12-13"
 
-    for key in ("bbmb-nangal", "mamc-agroha", "phsc", "hmscl", "bps-gmc", "defence-eproc", "ireps"):
+    for key in ("tmc", "hbch-punjab"):
+        assert audits[key]["classification"] == "blocked_by_portal"
+        assert audits[key]["checked_date"] == "2026-12-14"
+
+    assert audits["bbmb-nangal"]["classification"] == "temporarily_unavailable"
+    assert audits["bbmb-nangal"]["checked_date"] == "2026-12-14"
+
+    for key in ("esic", "esic-baddi", "esic-rudrapur", "mamc-agroha", "phsc"):
+        assert audits[key]["classification"] == "automated_partial"
+        assert audits[key]["checked_date"] == "2026-12-14"
+
+    for key in ("hmscl", "defence-eproc", "ireps"):
         assert audits[key]["classification"] == "manual_only"
         assert audits[key]["checked_date"] == "2026-12-06"
 
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
-    assert audits["gmsh-sector16"]["checked_date"] == "2026-12-06"
+    assert audits["gmsh-sector16"]["checked_date"] == "2026-12-13"
 
     with database_engine().begin() as conn:
         matrix = read_source_requirements(conn)
     rows = {row["key"]: row for row in matrix["rows"]}
     assert len(rows) == 87
     assert all(row["classification"] in CLASSIFICATIONS for row in rows.values())
-    assert rows["pilbs-mohali"]["classification"] == "permission_required"
-    assert rows["bbmb-nangal"]["classification"] == "manual_only"
-    assert rows["mamc-agroha"]["classification"] == "manual_only"
-    assert rows["esic-baddi"]["classification"] == "permission_required"
-    assert rows["esic-rudrapur"]["classification"] == "permission_required"
+    assert rows["pilbs-mohali"]["classification"] == "automated_partial"
+    assert rows["bbmb-nangal"]["classification"] == "temporarily_unavailable"
+    assert rows["mamc-agroha"]["classification"] == "automated_partial"
+    assert rows["esic-baddi"]["classification"] == "automated_partial"
+    assert rows["esic-rudrapur"]["classification"] == "automated_partial"
     assert rows["hites"]["classification"] == "automated_partial"
     assert rows["aims-mohali"]["classification"] == "automated_partial"
     assert rows["aimss"]["classification"] == "automated_partial"

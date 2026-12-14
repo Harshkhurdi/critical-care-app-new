@@ -199,7 +199,7 @@ def test_skims_phase11_bid_opening_supplemental_joomla_dates_and_live_page_count
 def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
     migrate()
     assert sum(len(entries) for entries in REQUIRED.values()) == 87
-    assert len(ADAPTERS) == 28
+    assert len(ADAPTERS) == 46
     assert "aiims-jammu" in ADAPTERS
 
     # All 5 partial institutional adapters expose specific discovery methods
@@ -212,18 +212,25 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] >= "2026-12-02"
 
-    # Re-checked manual_only authorities stay strictly manual_only (4 newly automated promoted in Phase 12)
-    for key in (
-        "defence-eproc", "ireps", "gmc-amritsar", "hmscl", "bps-gmc",
-        "gmc-kathua", "gmc-baramulla", "gmc-doda", "phsc",
-        "slbsgmch-nerchowk", "gmc-hamirpur", "nhm-himachal",
-        "himachal-district-hospitals", "hnbumu",
-    ):
+    # Re-checked manual_only authorities stay strictly manual_only
+    for key in ("defence-eproc", "ireps", "hmscl", "gmc-kathua", "gmc-doda", "hnbumu"):
         assert audits[key]["classification"] == "manual_only"
         assert audits[key]["checked_date"] >= "2026-12-02"
 
+    # Playwright-unlocked JS portals and Wave 2 HTTP/Playwright portals are automated_partial
+    for key in ("gmc-amritsar", "bps-gmc", "gmc-baramulla", "pgimer-chandigarh"):
+        assert audits[key]["classification"] == "automated_partial"
+        assert audits[key]["checked_date"] == "2026-12-13"
+    for key in ("phsc", "mamc-agroha"):
+        assert audits[key]["classification"] == "automated_partial"
+        assert audits[key]["checked_date"] == "2026-12-14"
+
+    # Live-blocked WAF/TLS/anti-bot hosts are recorded honestly as blocked_by_portal
+    for key in ("slbsgmch-nerchowk", "gmc-hamirpur", "nhm-himachal", "himachal-district-hospitals", "tmc"):
+        assert audits[key]["classification"] == "blocked_by_portal"
+        assert audits[key]["checked_date"] == "2026-12-14"
+
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
-    assert audits["tmc"]["classification"] == "permission_required"
 
     with database_engine().begin() as conn:
         conn.exec_driver_sql("""
@@ -239,7 +246,7 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
     assert len(rows) == 87
     assert all(row["classification"] in CLASSIFICATIONS for row in rows.values())
     assert rows["aiims-jammu"]["classification"] in {"automated_partial", "automated_validated"}
-    assert rows["tmc"]["classification"] == "permission_required"
+    assert rows["tmc"]["classification"] == "blocked_by_portal"
     assert rows["hmscl"]["classification"] == "manual_only"
-    assert rows["bps-gmc"]["classification"] == "manual_only"
+    assert rows["bps-gmc"]["classification"] in {"automated_partial", "automated_validated"}
     assert rows["gmsh-sector16"]["classification"] == "temporarily_unavailable"

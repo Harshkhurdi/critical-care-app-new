@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager, contextmanager
 from functools import cache
+import os
 from pathlib import Path
 import subprocess
 from typing import Annotated, Literal
@@ -24,9 +25,25 @@ from critical_app.operations import router as operations_router
 from critical_app.evidence import router as evidence_router
 from critical_app.insights import router as insights_router
 from critical_app.coverage_matrix import router as coverage_matrix_router
+from critical_app.captcha_sessions import (
+    captcha_workflow_diagnostics,
+    enrich_assistance_tasks,
+    router as captcha_sessions_router,
+    shutdown_captcha_sessions,
+)
 from critical_app.scans import (ScanConflict, ScanMissing, assistance_action, assistance_tasks, mode_options,
                                 read_scan, regional_scan_plan, scan_action, scan_history, scan_report, start_scan, transaction)
-from critical_app.overview import Overview, read_overview, search_tenders_rich
+from critical_app.overview import (
+    Overview,
+    OverviewSummary,
+    TenderPage,
+    VALID_TENDER_STATUS_FILTERS,
+    read_overview,
+    read_overview_summary,
+    read_tenders_page,
+    search_tenders_rich,
+)
+from critical_app.rate_contracts import router as rate_contracts_router
 from critical_app.readiness import Health, health_report, schema_ready
 from critical_app.register import router as register_router
 from critical_app.scan_schedule import (
@@ -43,13 +60,35 @@ from critical_app.verification import router as verification_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
+    shutdown_captcha_sessions()
     if database_engine.cache_info().currsize:
         database_engine().dispose()
         database_engine.cache_clear()
 
 
+def _port_from_env(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if raw.isdigit() and 1 <= int(raw) <= 65535:
+        return int(raw)
+    return default
+
+
+def configured_ports() -> tuple[int, int]:
+    return _port_from_env("CRITICALCARE_WEB_PORT", 3010), _port_from_env("CRITICALCARE_API_PORT", 8775)
+
+
+def configured_local_origins() -> set[str]:
+    web_port, api_port = configured_ports()
+    return {f"http://{host}:{port}" for host in ("127.0.0.1", "localhost") for port in (web_port, api_port)}
+
+
+def configured_cors_origins() -> list[str]:
+    web_port, _ = configured_ports()
+    return [f"http://localhost:{web_port}", f"http://127.0.0.1:{web_port}"]
+
+
 app = FastAPI(title="CriticalCare Tender Intelligence", version="0.1.0", lifespan=lifespan)
-LOCAL_ORIGINS = {f'http://{host}:{port}' for host in ('127.0.0.1','localhost') for port in (3010,8775)}
+LOCAL_ORIGINS = configured_local_origins()
 
 
 def _enrich_schedule_report(conn, base: dict) -> dict:
@@ -133,6 +172,46 @@ def _enrich_schedule_report(conn, base: dict) -> dict:
     }
 
 
+@app.get("/tenders", response_model=TenderPage)
+def list_tenders(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    q: str | None = Query(default=None, max_length=180),
+    status: str | None = Query(default=None),
+    source: str | None = Query(default=None, max_length=180),
+    region: str | None = Query(default=None, max_length=80),
+    sort: Literal["closing_at", "published_at", "title", "source"] = Query(default="closing_at"),
+    order: Literal["asc", "desc"] = Query(default="asc"),
+) -> TenderPage:
+    cleaned_status = (status or "").strip() or None
+    if cleaned_status is not None and cleaned_status not in VALID_TENDER_STATUS_FILTERS:
+        raise HTTPException(
+            422,
+            f"Unsupported tender status filter '{cleaned_status}'. Allowed values: {', '.join(sorted(VALID_TENDER_STATUS_FILTERS))}.",
+        )
+    try:
+        with database_engine().connect() as conn:
+            with conn.begin():
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(conn):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                return read_tenders_page(
+                    conn,
+                    page=page,
+                    page_size=page_size,
+                    q=q,
+                    status=cleaned_status,
+                    source=source,
+                    region=region,
+                    sort=sort,
+                    order=order,
+                )
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
+
+
 @app.get("/tenders/search")
 def search_tenders(q: Annotated[str, Query(min_length=1, max_length=180)]):
     query = q.strip()
@@ -167,10 +246,12 @@ app.include_router(attachments_router)
 app.include_router(insights_router)
 app.include_router(coverage_matrix_router)
 app.include_router(register_router)
+app.include_router(rate_contracts_router)
+app.include_router(captcha_sessions_router)
 app.include_router(schedule_router)
 app.include_router(standalone_import_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3010", "http://127.0.0.1:3010"],
+app.add_middleware(CORSMiddleware, allow_origins=configured_cors_origins(),
                    allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
 
 
@@ -243,6 +324,21 @@ def health() -> HealthResponse:
     return HealthResponse(status=report.status, checks=report.checks, runtime_identity=collect_runtime_identity())
 
 
+@app.get("/overview/summary", response_model=OverviewSummary)
+def overview_summary() -> OverviewSummary:
+    try:
+        with database_engine().connect() as conn:
+            with conn.begin():
+                conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                if not schema_ready(conn):
+                    raise HTTPException(503, "Database migrations are incomplete. Run local setup.")
+                return read_overview_summary(conn)
+    except HTTPException:
+        raise
+    except (ValueError, SQLAlchemyError):
+        raise HTTPException(503, "Saved records are unavailable. Check /health for connection and migration diagnostics.") from None
+
+
 @app.get("/overview", response_model=Overview)
 def overview() -> Overview:
     try:
@@ -281,7 +377,8 @@ async def local_mutation_guard(request: Request, call_next):
         return await call_next(request)
     origin = request.headers.get('origin')
     site = request.headers.get('sec-fetch-site')
-    if (origin and origin not in LOCAL_ORIGINS) or site == 'cross-site':
+    allowed_origins = configured_local_origins()
+    if (origin and origin not in allowed_origins) or site == 'cross-site':
         return JSONResponse(status_code=403, content={'detail':'Only the local application may change saved data.'})
     return await call_next(request)
 
@@ -337,67 +434,12 @@ def report(scan_id: UUID):
         return scan_report(conn, scan_id)
 
 
-def _assistance_workflow_diagnostics(conn, tasks: list[dict]) -> dict:
-    with conn.cursor(row_factory=dict_row) as cur:
-        blocked_hosts = [
-            row["host"]
-            for row in cur.execute(
-                "SELECT host FROM scan_hosts WHERE block_code='CAPTCHA_REQUIRED' ORDER BY host"
-            ).fetchall()
-        ]
-        healthy_sources_row = cur.execute("""
-            WITH latest AS (
-                SELECT id, status FROM scans ORDER BY started_at DESC, id DESC LIMIT 1
-            )
-            SELECT
-                (SELECT status FROM latest) AS latest_scan_status,
-                count(DISTINCT p.source_key) FILTER (
-                    WHERE p.status='completed' AND h.block_code IS NULL
-                ) AS completed_healthy_sources,
-                count(DISTINCT p.source_key) FILTER (
-                    WHERE p.status IN ('pending','running') AND h.block_code IS NULL
-                ) AS continuing_healthy_sources
-            FROM scan_pages p
-            JOIN latest l ON l.id=p.scan_id
-            JOIN scan_hosts h ON h.host=p.host
-        """).fetchone()
-
-    total_tasks = len(tasks)
-    open_tasks = sum(1 for task in tasks if task.get("status") == "open")
-    deferred_tasks = sum(1 for task in tasks if task.get("status") == "deferred")
-    resolved_tasks = sum(1 for task in tasks if task.get("status") == "resolved")
-    live_status = (
-        "live_captcha_observed_manual_only"
-        if total_tasks > 0 or blocked_hosts
-        else "no_live_captcha_observed"
-    )
-    return {
-        "workflow_validation_status": "fixture_tested",
-        "live_session_validation_status": live_status,
-        "session_continuation_supported": False,
-        "independent_source_isolation": True,
-        "healthy_sources_continue": True,
-        "live_captcha_events_recorded": total_tasks,
-        "open_tasks": open_tasks,
-        "deferred_tasks": deferred_tasks,
-        "resolved_tasks": resolved_tasks,
-        "blocked_captcha_hosts": blocked_hosts,
-        "latest_scan_status": healthy_sources_row["latest_scan_status"] if healthy_sources_row else None,
-        "completed_healthy_sources": int((healthy_sources_row or {}).get("completed_healthy_sources") or 0),
-        "continuing_healthy_sources": int((healthy_sources_row or {}).get("continuing_healthy_sources") or 0),
-        "summary": (
-            "Human-assisted CAPTCHA queue workflow is verified by automated fixture tests. "
-            "In-session browser continuation is not performed; solve verification directly on the official portal and import documents. "
-            "When one host hits CAPTCHA_REQUIRED, only that host is held while independent healthy sources continue automatically."
-        ),
-    }
-
-
 @app.get('/assistance')
 def manual_tasks():
     with scan_db(snapshot=True) as conn:
         result = assistance_tasks(conn)
-        return {**result, "workflow_diagnostics": _assistance_workflow_diagnostics(conn, result["tasks"])}
+        tasks = enrich_assistance_tasks(conn, result["tasks"])
+        return {"tasks": tasks, "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks)}
 
 
 class ManualTaskAction(BaseModel):
@@ -408,4 +450,5 @@ class ManualTaskAction(BaseModel):
 def update_manual_task(task_id: UUID, body: ManualTaskAction):
     with scan_db() as conn:
         result = assistance_action(conn, task_id, body.action)
-        return {**result, "workflow_diagnostics": _assistance_workflow_diagnostics(conn, result["tasks"])}
+        tasks = enrich_assistance_tasks(conn, result["tasks"])
+        return {"tasks": tasks, "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks)}

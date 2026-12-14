@@ -304,7 +304,8 @@ def test_history_reports_and_manual_work_never_change_a_checkpoint(catalog, clie
     tasks = client.get('/assistance').json()['tasks']
     assert len(tasks) == 1
     task = tasks[0]
-    assert task['scan_id']==str(uid) and task['page_number']==1 and task['session_state']=='manual_only'
+    assert task['scan_id']==str(uid) and task['page_number']==1 and task['session_state']=='open'
+    assert task['entry_url'] and 'target_context' in task
     for change, status in [('defer','deferred'),('reopen','open'),('resolve','resolved')]:
         reply = client.post(f"/assistance/{task['id']}/actions", json={'action':change})
         assert reply.status_code==200 and reply.json()['tasks'][0]['status']==status

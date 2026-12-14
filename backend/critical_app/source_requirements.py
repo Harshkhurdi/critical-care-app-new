@@ -76,9 +76,325 @@ REQUIRED = {
 
 CLASSIFICATIONS = (
     "automated_validated", "automated_partial", "manual_only", "shared_publication",
-    "permission_required", "temporarily_unavailable", "no_relevant_route", "not_implemented", "user_disabled",
+    "permission_required", "blocked_by_portal", "temporarily_unavailable", "no_relevant_route", "not_implemented", "user_disabled",
 )
 GEPNIC2X_PARTIAL_PORTALS: frozenset[str] = frozenset(("punjab-eproc", "uttarakhand-etenders"))
+
+# Live verification overlay (2026-12-13): Wave A (HTTP/TLS-blocked) & Wave B (unlocked institutional HTML registers).
+LIVE_SOURCE_AUDITS_2026_12_13: dict[str, dict[str, str]] = {
+    # --- Wave B Unlocked Institutional Adapters (7 newly wired in ADAPTERS with auto_documents=True) ---
+    "pilbs-mohali": {
+        "url": "https://pilbs.punjab.gov.in/en/downloads/tenders/",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: pilbs.punjab.gov.in/robots.txt returned HTTP 404 (RFC 9309 permitted). "
+            "Public table (/en/downloads/tenders/) returned 171 rows with direct first-party /media/documents/*.pdf links. "
+            "PILBSMohaliAdapter is wired in ADAPTERS with auto_documents=True. Rows omit structured closing dates; "
+            "Punjab eProcurement (DMER -> PILBS) and GeM separately publish bids."
+        ),
+    },
+    "aiims-central": {
+        "url": "https://www.aiims.edu/index.php/en/tenders/aiims-tender",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: www.aiims.edu/robots.txt returned HTTP 404 (RFC 9309 permitted). "
+            "Active table (table.aiimstender) returned 110 rows (99 non-NCI rows owned by aiims-central; 11 NCI/Jhajjar rows "
+            "partitioned cleanly into aiims-nci-jhajjar to prevent double-counting), including live ICU Ventilator bid "
+            "2026_AIMSD_934249_1 with /images/pdf/tender/*.pdf detail enrichment. AIIMSSharedFeedAdapter is wired with auto_documents=True."
+        ),
+    },
+    "aiims-nci-jhajjar": {
+        "url": "https://www.aiims.edu/index.php/en/tenders/aiims-tender",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: shares the robots-permitted www.aiims.edu/index.php/en/tenders/aiims-tender "
+            "feed with a strict disjoint filter for NCI-AIIMS Badsa/Jhajjar rows (11 live NCI rows observed today, 0 overlap with "
+            "aiims-central) plus bounded detail-page /images/pdf/tender/*.pdf enrichment and GeM/CPPP reference extraction. "
+            "Wired in ADAPTERS with auto_documents=True; CPPP and GeM separately publish NCI Jhajjar bids."
+        ),
+    },
+    "aiims-bathinda": {
+        "url": "https://aiimsbathinda.edu.in/ProcurementTypes.aspx",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: aiimsbathinda.edu.in/robots.txt returned HTTP 404 (RFC 9309 permitted). "
+            "ASP.NET ProcurementTypes.aspx category postbacks returned Open Tenders (277 rows, 17 equipment candidates), "
+            "Limited Tenders (4 rows, incl. Defibrillator), and Quotations (320 rows in Deep) with GeM/institutional refs, "
+            "start/end dates, and first-party /images/procurements/*.pdf links. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "pgimer-satellites": {
+        "url": "https://pgimer.edu.in/PGIMER_PORTAL/PGIMERPORTAL/Tender/JSP/View_Catg.jsp",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: pgimer.edu.in/robots.txt returned HTTP 404 (RFC 9309 permitted). "
+            "View_Catg.jsp returned 95 tender rows; adapter strictly scopes to PGIMER satellite centres (Sangrur, Una, Ferozepur, "
+            "Mullanpur — 2 live Sangrur satellite rows observed today, zero overlap with PGIMER Chandigarh) and enriches via "
+            "tenderViewNew.jsp with IST deadlines and AbstractFilePath PDFs. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "haryana-health": {
+        "url": "https://haryanahealth.gov.in/notice-category/tenders/",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: haryanahealth.gov.in/robots.txt returned HTTP 200 (permitted). "
+            "S3WaaS /notice-category/tenders/ (Quick: 1 active row) and /past-notices/tenders/ (Deep: 5 archived rows, incl. "
+            "2024_HRY_419581_3) expose direct PDFs on cdnbbsr.s3waas.gov.in pinned to Haryana Health's bucket prefix. "
+            "Wired in ADAPTERS with auto_documents=True; Haryana eTenders and GeM separately publish state health bids."
+        ),
+    },
+    "haryana-medical-education": {
+        "url": "https://dmer.haryana.gov.in/site/Dmer/tender",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked and verified live 13 Dec 2026: dmer.haryana.gov.in/robots.txt returned HTTP 404 (RFC 9309 permitted). "
+            "Public table #example2 (/site/Dmer/tender) returned 5 dated rows with first-party /uploads/*.pdf links (plus external "
+            "etenders.hry.nic.in pointers). Wired in ADAPTERS with auto_documents=True; Haryana eTenders and GeM separately publish "
+            "medical-college equipment bids."
+        ),
+    },
+    # --- Playwright Headless Browser Adapters (4 JS-rendered portals wired in ADAPTERS with auto_documents=True) ---
+    "gmc-baramulla": {
+        "url": "https://www.gmcbaramulla.ac.in/notifications",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked via Playwright headless Chromium 13 Dec 2026: Next.js notifications page (Tenders tab) returned 5 live "
+            "tenders with direct /storage/notifications/*.pdf links and GeM references (robots-permitted). Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "bps-gmc": {
+        "url": "https://bpsgmckhanpur.ac.in/news-details.aspx",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked via Playwright headless Chromium 13 Dec 2026: ASP.NET WebForms GridView (/news-details.aspx) with __doPostBack "
+            "pagination returned 25 live notices and direct /rwe/documents/*.pdf links (robots-permitted). Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "gmc-amritsar": {
+        "url": "https://www.gmc.edu.in/notices",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked via Playwright headless Chromium 13 Dec 2026: Wix notices table (/notices) returned 10 live notices with "
+            "direct /_files/ugd/*.pdf links (robots-permitted). Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "pgimer-chandigarh": {
+        "url": "https://pgimer.edu.in/PGIMER_PORTAL/PGIMERPORTAL/Tender/JSP/Tender_Catg_View.jsp?countt=0",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Unlocked via Playwright headless Chromium 13 Dec 2026: Tender_Catg_View.jsp iframe (View_Catg.jsp) returned live "
+            "PGIMER Chandigarh tender rows (strictly excluding Sangrur/Una/Ferozepur/Mullanpur satellite rows owned by pgimer-satellites). "
+            "Wired in ADAPTERS with auto_documents=True; CPPP and GeM separately publish PGIMER bids."
+        ),
+    },
+    # --- Wave A Live-Probed Portals (1 reachable-empty indirect, 7 blocked_by_portal) ---
+    "punjab-health": {
+        "url": "https://eproc.punjab.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "punjab-eproc",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Live-probed 13 Dec 2026 with Crawl-delay: 10 pacing: health.punjab.gov.in/robots.txt (HTTP 200, permitted) and "
+            "/?q=tenders (HTTP 200) load cleanly, but its sole linked Tender page (/?q=node/252) is completely empty (0 rows, 0 PDFs). "
+            "No institutional tender register exists; monitor indirectly via Punjab eProcurement (Health and Family Welfare / "
+            "Medical Wing / State Health Agency) and GeM."
+        ),
+    },
+    "bbmb-nangal": {
+        "url": "https://eprocure.gov.in/eprocure/app",
+        "classification": "temporarily_unavailable",
+        "shared_with": "cppp",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 (temporarily_unavailable): bbmb.gov.in/robots.txt (RFC 9309) and homepage now load "
+            "HTTP 200, but both official tender endpoints (/tenderslist.htm and /tenderslist-hi.htm) return HTTP 500 Internal "
+            "Server Error (/public-notices.htm has only non-medical dam/lease notices 2017-2026; /award-of-tenders.htm is "
+            "post-award only). Monitor via CPPP (Bhakra Beas Management Board) and GeM until tenderslist.htm recovers."
+        ),
+    },
+    "gmc-hamirpur": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 (blocked_by_portal): rgmchamirpur.org/robots.txt passes RFC 9309, but / serves an "
+            "InfinityFree/ByetHost slowAES JavaScript anti-bot challenge gate (aes.js -> __test cookie -> /?i=1). Bypassing "
+            "anti-bot challenge gates is prohibited by policy, and no alternate official .gov.in/.ac.in register exists. "
+            "Monitor indirectly via Himachal Pradesh eTenders (DMER -> Dr. Radhakrishnan GMC Hamirpur) and GeM."
+        ),
+    },
+    "nhm-himachal": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): nhm.hp.gov.in/robots.txt returns "
+            "HTTP 403 ACCESS_DENIED (www.nhm.hp.gov.in fails strict TLS). Registered for interactive headed-browser "
+            "handoff in captcha_sessions (entry_url=https://nhm.hp.gov.in/); monitor indirectly via Himachal Pradesh "
+            "eTenders (HPMSCL / State Health Society NHM HP) and GeM."
+        ),
+    },
+    "himachal-district-hospitals": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): dduzhshimla.hp.gov.in/robots.txt "
+            "returns HTTP 403 ACCESS_DENIED (www.dduzhshimla.hp.gov.in fails strict TLS; health.hp.gov.in unreachable). "
+            "Registered for interactive headed-browser handoff in captcha_sessions (entry_url=https://dduzhshimla.hp.gov.in/); "
+            "monitor indirectly via Himachal Pradesh eTenders, HLL MCH packages, and GeM."
+        ),
+    },
+    "mamc-agroha": {
+        "url": "https://mamc.edu.in/tenders/",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked via compliant Playwright Chromium 14 Dec 2026: mamc.edu.in/robots.txt returned HTTP 200 "
+            "(permits /tenders/ and /wp-content/uploads/YYYY/MM/*). /tenders/ returned 355 live notices "
+            "(290 PDF/DOCX/JPG links + 65 scanned notice images, 42 Haryana NIC IDs, live ICU/Peads Ventilator "
+            "and ICU equipment notices). Wired in ADAPTERS with auto_documents=True and browser_documents=True "
+            "(PDF/DOCX/JPG verified live via fetch_binary_via_browser); Haryana eTenders and GeM separately publish bids."
+        ),
+    },
+    "slbsgmch-nerchowk": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 (blocked_by_portal): slbsgmchmandi.com still fails strict TLS verification "
+            "(TLS_VERIFICATION_FAILED — self-signed expired certificate notAfter=May 22 2022; weakening TLS is prohibited), "
+            "and no alternate official .gov.in/.ac.in register exists. Monitor indirectly via Himachal Pradesh eTenders "
+            "(DMER -> SLBSGMCH Mandi at Nerchowk) and GeM."
+        ),
+    },
+    "phsc": {
+        "url": "https://phsc.punjab.gov.in/en/tendersProcurement",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: phsc.punjab.gov.in/robots.txt returned HTTP 200 (Allow: /) via scoped "
+            "OP_LEGACY_SERVER_CONNECT with strict DigiCert cert + hostname verification. Procurement Wing (p1-3), Others, "
+            "and Engg. Wing (Deep) returned 39+ live notices with verified first-party /sites/default/files/ PDF/DOC/DOCX "
+            "downloads. Wired in ADAPTERS with auto_documents=True; Punjab eProcurement and GeM separately publish bids."
+        ),
+    },
+    # --- Wave B Unlocked (5x ESIC) & Interactive-Handoff Blocked Hosts (GMCH-32, TMC, HBCH Punjab) ---
+    "gmch-sector32": {
+        "url": "https://etenders.chd.nic.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "chandigarh-etenders",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): both gmch.gov.in/robots.txt and "
+            "www.gmch.gov.in/robots.txt return HTTP 403 ACCESS_DENIED. Registered for interactive headed-browser "
+            "handoff in captcha_sessions (entry_url=https://gmch.gov.in/); monitor indirectly via Chandigarh eTenders "
+            "(GMCH Sector 32) and GeM."
+        ),
+    },
+    "esic": {
+        "url": "https://esic.gov.in/tenders",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: esic.gov.in/robots.txt soft-404 handled per RFC 9309. "
+            "Public table (._tbl-grid, pages 1-3 Quick / 1-6 Deep) returned 56 live non-regional rows (incl. "
+            "Multipara Monitor bids 17875/2026 and 17856/2026) with direct /attachments/tenderfile/*.pdf links "
+            "(strictly disjoint from the 4 regional ESIC slices). Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "esic-punjab-chandigarh": {
+        "url": "https://esic.gov.in/tenders",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: ESIC state=18 (Punjab/Chandigarh) filter plus national sweep "
+            "returned 3 live Quick rows (6 with Deep pages 4-5 Ludhiana rows; Baddi/HP strictly excluded) with direct "
+            "/attachments/tenderfile/*.pdf links and 0 overlap with other ESIC slices. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "esic-haryana": {
+        "url": "https://esic.gov.in/tenders",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: ESIC state=8 (Haryana) filter plus national sweep returned 12 live "
+            "Haryana rows (RO Haryana, Bahadurgarh, Faridabad) with direct /attachments/tenderfile/*.pdf links and 0 overlap "
+            "with other ESIC slices. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "esic-baddi": {
+        "url": "https://esic.gov.in/tenders",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: ESIC state=9 (Himachal Pradesh) filter plus national sweep returned "
+            "3 live Baddi/HP rows (RO Baddi, ESIC Model Hospital Baddi) with direct /attachments/tenderfile/*.pdf links "
+            "and 0 overlap with other ESIC slices. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "esic-rudrapur": {
+        "url": "https://esic.gov.in/tenders",
+        "classification": "automated_partial",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: ESIC state=22 (Uttarakhand) filter plus national sweep returned 20 live "
+            "ESIC Hospital Rudrapur rows (incl. Multipara Monitor bid 15355/2026) with direct /attachments/tenderfile/*.pdf "
+            "links and 0 overlap with other ESIC slices. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "tmc": {
+        "url": "https://eprocure.gov.in/eprocure/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "cppp",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): tmc.gov.in/robots.txt returns an "
+            "F5 BIG-IP ASM WAF block ('Request Rejected'). Registered for interactive headed-browser handoff in "
+            "captcha_sessions (entry_url=https://tmc.gov.in/m_events/Events/Tenders, disjoint from hbch-punjab); "
+            "monitor indirectly via CPPP (Tata Memorial Centre) and GeM."
+        ),
+    },
+    "hbch-punjab": {
+        "url": "https://eprocure.gov.in/eprocure/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "cppp",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): hbchs.tmc.gov.in loads cleanly "
+            "(HTTP 200) but links Tenders to tmc.gov.in/m_events/Events/Tenders where tmc.gov.in/robots.txt returns "
+            "an F5 BIG-IP ASM WAF block, and hbchrcm.tmc.gov.in exposes no tender subpages (404). Registered for "
+            "interactive headed-browser handoff in captcha_sessions with strict Sangrur/New Chandigarh partitioning; "
+            "monitor indirectly via CPPP and GeM."
+        ),
+    },
+    # --- Re-verified Temporarily Unavailable Host ---
+    "gmsh-sector16": {
+        "url": "https://chdpr.gov.in/advertisments/tenders",
+        "classification": "temporarily_unavailable",
+        "shared_with": "chandigarh-etenders",
+        "checked_date": "2026-12-13",
+        "detail": (
+            "Re-probed live 13 Dec 2026: chdpr.gov.in/robots.txt still returns HTTP 500 (persistent since Nov 2026). "
+            "Keep temporarily_unavailable until robots.txt recovers; monitor indirectly via Chandigarh eTenders (Health Department / GMSH-16) and GeM."
+        ),
+    },
+}
 
 
 def source_audits():
@@ -92,6 +408,7 @@ def source_audits():
         path = Path(__file__).with_name(file_name)
         if path.is_file():
             audited.update(json.loads(path.read_text(encoding="utf-8")))
+    audited.update(LIVE_SOURCE_AUDITS_2026_12_13)
     return audited
 
 
@@ -143,7 +460,7 @@ def recovery_action(automation, activity):
     if automation == "user_disabled":
         return None
     if activity.get("has_captcha"):
-        return "Check the official portal manually and import the evidence."
+        return "Launch Solve CAPTCHA & Retry in Human Assistance to bootstrap a fresh portal session."
     if activity.get("can_resume"):
         return "Resume remaining pages in Scan Monitor."
     if activity.get("in_progress"):
@@ -154,6 +471,7 @@ def recovery_action(automation, activity):
         "manual_only": "Open the official portal and import the evidence.",
         "shared_publication": "Use the monitored shared portal for current listings.",
         "permission_required": "Manual official lookup or written portal permission is needed.",
+        "blocked_by_portal": "Direct automated access is blocked by the portal (WAF/TLS/robots); monitor via indirect GeM/NIC coverage or manual lookup.",
         "temporarily_unavailable": "Recheck official access before enabling collection.",
         "automated_partial": "Validate the remaining listing scope.",
     }.get(automation)
@@ -192,6 +510,42 @@ def discovery_methods(key):
         return ["Dr. RPGMC Tanda institutional tender table (/tenders/) and first-party PDFs"]
     if key == "skims":
         return ["SKIMS Soura Imports, Purchase I, Purchase II, and SKIMS MC&H Bemina registers"]
+    if key == "pilbs-mohali":
+        return ["PILBS Mohali institutional tender table (/en/downloads/tenders/) and first-party PDFs"]
+    if key == "aiims-central":
+        return ["AIIMS New Delhi active tender table (/index.php/en/tenders/aiims-tender, excluding NCI Jhajjar) and detail PDFs"]
+    if key == "aiims-nci-jhajjar":
+        return ["AIIMS central tender feed strictly scoped to NCI-AIIMS Badsa/Jhajjar notices and detail PDFs"]
+    if key == "aiims-bathinda":
+        return ["AIIMS Bathinda Open Tenders, Limited Tenders, and Quotations (ProcurementTypes.aspx) with first-party PDFs"]
+    if key == "pgimer-satellites":
+        return ["PGIMER View_Catg.jsp strictly scoped to Sangrur/Una/Ferozepur/Mullanpur satellite centres and tenderViewNew.jsp PDFs"]
+    if key == "haryana-health":
+        return ["Haryana Health Department S3WaaS active (/notice-category/tenders/) and archived (/past-notices/tenders/) tables with PDFs"]
+    if key == "haryana-medical-education":
+        return ["DMER Haryana institutional tender register (/site/Dmer/tender) and first-party /uploads/ PDFs"]
+    if key == "gmc-baramulla":
+        return ["Playwright headless browser adapter for GMC Baramulla Next.js Tenders tab and first-party PDFs"]
+    if key == "bps-gmc":
+        return ["Playwright headless browser adapter for BPS GMC Khanpur Kalan ASP.NET GridView postbacks and first-party PDFs"]
+    if key == "gmc-amritsar":
+        return ["Playwright headless browser adapter for GMC Amritsar Wix notices table and first-party PDFs"]
+    if key == "pgimer-chandigarh":
+        return ["Playwright headless browser adapter for PGIMER Chandigarh View_Catg.jsp iframe register (excluding satellite centres)"]
+    if key == "esic":
+        return ["ESIC public tender register (esic.gov.in/tenders, pages 1–3 Quick / 1–6 Deep, excluding 4 regional slices) and first-party PDFs"]
+    if key == "esic-punjab-chandigarh":
+        return ["ESIC tender register scoped to Punjab & Chandigarh (state=18 filter + national sweep, excluding Baddi/HP) and first-party PDFs"]
+    if key == "esic-haryana":
+        return ["ESIC tender register scoped to Haryana (state=8 filter + national sweep) and first-party PDFs"]
+    if key == "esic-baddi":
+        return ["ESIC tender register scoped to Himachal Pradesh / Baddi (state=9 filter + national sweep) and first-party PDFs"]
+    if key == "esic-rudrapur":
+        return ["ESIC tender register scoped to Uttarakhand / Rudrapur (state=22 filter + national sweep) and first-party PDFs"]
+    if key == "phsc":
+        return ["PHSC Procurement Wing (/en/tendersProcurement), Others (/en/otherstenders), and Engg. Wing (/en/tenders-Engg-Wing) with first-party PDFs/DOCs"]
+    if key == "mamc-agroha":
+        return ["Playwright headless browser adapter for MAMC Agroha (/tenders/) with browser-backed PDF/DOCX/JPEG retrieval"]
     return ["Reviewed institutional listing"] if key in ADAPTERS else []
 
 
@@ -286,7 +640,7 @@ def read_source_requirements(conn):
             "pagination_observed": pagination,
             "document_route": key in AUTOMATIC_SOURCES, "primary_source_originals_saved": key in document_checks,
             "corrigendum_route": key == "gem" or key in INSTITUTION_LISTINGS.values(),
-            "captcha_observed": key in {"hpmscl", "pgimer-chandigarh"} | GEPNIC2X_PARTIAL_PORTALS or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
+            "captcha_observed": key in {"hpmscl"} | GEPNIC2X_PARTIAL_PORTALS or any(p["error_code"] == "CAPTCHA_REQUIRED" for p in pages),
             "last_successful_validation": narnaul["last_seen"] if shared else checked[0]["completed_at"] if checked else None,
             "limits": list(dict.fromkeys(([f"{narnaul['observations']} saved observations labeled Narnaul on the SHKM listing."] if shared else [])
                 + [p["scope_limit"] for p in checked[:8] if p["scope_limit"]]

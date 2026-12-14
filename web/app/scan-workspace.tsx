@@ -586,7 +586,7 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
                 </li>)}
               </ul>
             </details> : null}
-            {status === "blocked_captcha" ? <p>Open the portal to handle human verification directly. Continuation in the same browser session is unavailable; independent healthy sources continue automatically.</p> : null}
+            {status === "blocked_captcha" ? <p>Open Human Assistance to launch a headed browser session, solve the CAPTCHA directly on the official portal, and retry this checkpoint; independent healthy sources continue automatically.</p> : null}
           </> : null}
           <div className="scan-actions">
             {source?.can_resume ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("resume_source", source.key)}>Resume Remaining Pages</button> : null}

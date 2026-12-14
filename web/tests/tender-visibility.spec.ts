@@ -21,14 +21,21 @@ const overview = {
 async function mockStatus(page: Page) {
   await page.route("**/backend/health", (route) => route.fulfill({ json: { status: "ready", checks: [] } }));
   await page.route("**/backend/scans/latest", (route) => route.fulfill({ json: { scan: null } }));
+  await page.route("**/backend/overview/summary", (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
+  await page.route("**/backend/tenders?*", (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
 }
 
-test("matches status tabs with the live overview response", async ({ page }) => {
-  const response = page.waitForResponse((entry) => entry.url().endsWith("/backend/overview"));
+test("matches status tabs with the live overview response", async ({ page, request }) => {
+  const liveResponse = await request.get("/backend/overview");
+  expect(liveResponse.ok()).toBe(true);
+  const live = await liveResponse.json() as { buckets: typeof overview.buckets; tenders: { buckets: string[] }[] };
+  const loaded = page.waitForResponse(
+    (entry) =>
+      (entry.url().endsWith("/backend/overview/summary") || entry.url().endsWith("/backend/overview")) &&
+      entry.ok(),
+  );
   await page.goto("/#tenders");
-  const result = await response;
-  expect(result.ok()).toBe(true);
-  const live = await result.json() as { buckets: typeof overview.buckets; tenders: { buckets: string[] }[] };
+  expect((await loaded).ok()).toBe(true);
   const labels = {
     discovered: "All Discovered", verified_active: "Verified Active", likely_active: "Likely Active",
     verified_upcoming: "Verified Upcoming", published_upcoming: "Published Upcoming",

@@ -1,6 +1,7 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
 import re
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -124,6 +125,20 @@ class Overview(BaseModel):
     target_region_confirmed: int
 
 
+class OverviewSummary(Overview):
+    tenders: list[Tender] = []
+    tenders_omitted: bool = True
+    total_tenders: int = 0
+
+
+class TenderPage(BaseModel):
+    items: list[Tender]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
 IST = ZoneInfo("Asia/Kolkata")
 PRIMARY_DISPOSITIONS = (
     "verified_active",
@@ -147,6 +162,28 @@ REGISTER_BUCKETS = (
     "deadline_unknown",
     "recently_discovered",
 )
+TENDER_STATUS_VALUES = (
+    "active",
+    "review",
+    "unverified",
+    "closed",
+    "cancelled",
+    "withdrawn",
+    "excluded",
+)
+VALID_TENDER_STATUS_FILTERS: frozenset[str] = frozenset((
+    "all",
+    *TENDER_STATUS_VALUES,
+    *REGISTER_BUCKETS,
+))
+SQL_PAGING_STATUSES: frozenset[str] = frozenset((
+    "all",
+    "discovered",
+    "excluded",
+    "active",
+    "verified_active",
+    "recently_discovered",
+))
 HUMAN_REVIEW_CODES = frozenset({
     "MATERIAL_AMENDMENT_REVIEW",
     "AMENDMENT_REVIEW",
@@ -876,9 +913,22 @@ def describe_tender(row, now):
     )
 
 
-def read_tender_register(conn: Connection) -> list[Tender]:
+def read_tender_register(conn: Connection, *, tender_ids: list[UUID] | None = None) -> list[Tender]:
+    if tender_ids is not None and not tender_ids:
+        return []
     now = conn.scalar(text("SELECT now()"))
-    rows = conn.execute(text("""
+    if tender_ids is not None:
+        from_clause = (
+            "FROM unnest(CAST(:tender_ids AS uuid[])) WITH ORDINALITY AS chosen(id, ord) "
+            "JOIN tenders t ON t.id = chosen.id JOIN sources s ON s.key = t.source_key"
+        )
+        order_clause = "ORDER BY chosen.ord"
+        params: dict[str, object] = {"auto_sources": list(AUTOMATIC_SOURCES), "tender_ids": tender_ids}
+    else:
+        from_clause = "FROM tenders t JOIN sources s ON s.key = t.source_key"
+        order_clause = "ORDER BY t.deadline ASC NULLS LAST, t.title, t.id"
+        params = {"auto_sources": list(AUTOMATIC_SOURCES)}
+    rows = conn.execute(text(f"""
         WITH deadline_history AS (
             SELECT tender_id,deadline_date,deadline_time,checked_at,
                 lag(deadline_date) OVER history AS previous_date,
@@ -995,7 +1045,7 @@ def read_tender_register(conn: Connection) -> list[Tender]:
             coalesce((SELECT jsonb_object_agg(category_key,region_keys) FROM (
                 SELECT category_key,array_agg(region_key ORDER BY region_key) AS region_keys
                 FROM verified_equipment_destinations d WHERE d.tender_id=t.id GROUP BY category_key
-            ) matched), '{}'::jsonb) AS verified_equipment_regions,
+            ) matched), '{{}}'::jsonb) AS verified_equipment_regions,
             ARRAY(SELECT DISTINCT category_key FROM tender_items i WHERE i.tender_id=t.id
                   AND i.classification='confirmed' AND category_key IS NOT NULL) AS confirmed_category_keys,
             ARRAY(SELECT DISTINCT category_key FROM tender_items i WHERE i.tender_id=t.id
@@ -1028,7 +1078,7 @@ def read_tender_register(conn: Connection) -> list[Tender]:
                 ELSE 'unverified'
             END AS status,
             (t.verified_reference IS NULL AND (
-                t.official_id ~ '^[0-9a-f]{16}$' OR lower(t.official_id) LIKE '%.pdf'
+                t.official_id ~ '^[0-9a-f]{{16}}$' OR lower(t.official_id) LIKE '%.pdf'
                 OR t.official_id LIKE 'listing:%'
              )) AS listing_reference_only,
             (t.identity_namespace LIKE t.source_key || ':%'
@@ -1053,14 +1103,137 @@ def read_tender_register(conn: Connection) -> list[Tender]:
             (t.source_key = ANY(:auto_sources) OR EXISTS(
                 SELECT FROM source_observations o WHERE o.tender_id=t.id AND o.source_key = ANY(:auto_sources)
             )) AS has_automatic_source
-        FROM tenders t JOIN sources s ON s.key = t.source_key
+        {from_clause}
         LEFT JOIN active_tenders a ON a.id = t.id
         LEFT JOIN current_submission_windows w ON w.tender_id=t.id
         LEFT JOIN upcoming_tenders u ON u.id=t.id
         LEFT JOIN extensions x ON x.tender_id=t.id
-        ORDER BY t.deadline ASC NULLS LAST, t.title, t.id
-    """), {"auto_sources": list(AUTOMATIC_SOURCES)}).mappings().all()
+        {order_clause}
+    """), params).mappings().all()
     return [describe_tender(row, now) for row in rows]
+
+
+def read_tenders_page(
+    conn: Connection,
+    *,
+    page: int = 1,
+    page_size: int = 50,
+    q: str | None = None,
+    status: str | None = None,
+    source: str | None = None,
+    region: str | None = None,
+    sort: Literal["closing_at", "published_at", "title", "source"] = "closing_at",
+    order: Literal["asc", "desc"] = "asc",
+) -> TenderPage:
+    cleaned_q = (q or "").strip() or None
+    cleaned_status = (status or "").strip() or None
+    cleaned_source = (source or "").strip() or None
+    cleaned_region = (region or "").strip() or None
+
+    if cleaned_status is not None and cleaned_status not in VALID_TENDER_STATUS_FILTERS:
+        raise ValueError(f"Unsupported status filter: {cleaned_status}")
+
+    matched_ids: list[UUID] | None = None
+    if cleaned_q is not None:
+        matched_ids = search_tenders_rich(conn, cleaned_q, limit=5000)
+        if not matched_ids:
+            return TenderPage(items=[], total=0, page=page, page_size=page_size, pages=0)
+
+    clauses: list[str] = []
+    params: dict[str, object] = {}
+    if matched_ids is not None:
+        clauses.append("t.id = ANY(CAST(:matched_ids AS uuid[]))")
+        params["matched_ids"] = matched_ids
+    if cleaned_source is not None:
+        clauses.append("(s.key = :source OR lower(s.name) = lower(:source))")
+        params["source"] = cleaned_source
+    if cleaned_region is not None:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM current_tender_regions tr JOIN regions r ON r.key = tr.region_key "
+            "WHERE tr.tender_id = t.id AND (tr.region_key = :region OR lower(r.label) = lower(:region)))"
+        )
+        params["region"] = cleaned_region
+
+    direction = "DESC" if order == "desc" else "ASC"
+    order_sql = {
+        "closing_at": f"t.deadline {direction} NULLS LAST, t.deadline_date {direction} NULLS LAST, t.title ASC, t.id ASC",
+        "published_at": f"t.published {direction} NULLS LAST, t.title ASC, t.id ASC",
+        "title": f"lower(t.title) {direction}, t.title {direction}, t.id ASC",
+        "source": f"lower(s.name) {direction}, t.deadline ASC NULLS LAST, t.title ASC, t.id ASC",
+    }[sort]
+
+    offset = (page - 1) * page_size
+    if cleaned_status is None or cleaned_status in SQL_PAGING_STATUSES:
+        joins = "FROM tenders t JOIN sources s ON s.key = t.source_key"
+        if cleaned_status == "discovered":
+            clauses.append("t.review_state <> 'excluded'")
+        elif cleaned_status == "excluded":
+            clauses.append("t.review_state = 'excluded'")
+        elif cleaned_status == "recently_discovered":
+            clauses.append("t.review_state <> 'excluded' AND t.first_seen >= now() - interval '7 days'")
+        elif cleaned_status in {"active", "verified_active"}:
+            joins += " JOIN active_tenders a ON a.id = t.id"
+            clauses.append("s.status <> 'disabled'")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        total = int(conn.scalar(text(f"SELECT count(*) {joins} {where_sql}"), params) or 0)
+        pages = (total + page_size - 1) // page_size if total > 0 else 0
+        if total == 0 or offset >= total:
+            return TenderPage(items=[], total=total, page=page, page_size=page_size, pages=pages)
+        page_ids = list(
+            conn.execute(
+                text(f"SELECT t.id {joins} {where_sql} ORDER BY {order_sql} LIMIT :limit OFFSET :offset"),
+                {**params, "limit": page_size, "offset": offset},
+            ).scalars()
+        )
+        items = read_tender_register(conn, tender_ids=page_ids)
+        return TenderPage(items=items, total=total, page=page, page_size=page_size, pages=pages)
+
+    # Computed disposition/status filter: apply SQL pre-filters & ordering first so only
+    # candidate tenders matching q/source/region are enriched before slicing the requested page.
+    if cleaned_status != "excluded":
+        clauses.append("t.review_state <> 'excluded'")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    candidate_ids = list(
+        conn.execute(
+            text(f"SELECT t.id FROM tenders t JOIN sources s ON s.key = t.source_key {where_sql} ORDER BY {order_sql}"),
+            params,
+        ).scalars()
+    )
+    candidates = read_tender_register(conn, tender_ids=candidate_ids)
+    filtered = [
+        item for item in candidates
+        if item.primary_disposition == cleaned_status
+        or item.status == cleaned_status
+        or cleaned_status in item.buckets
+    ]
+    total = len(filtered)
+    pages = (total + page_size - 1) // page_size if total > 0 else 0
+    return TenderPage(
+        items=filtered[offset : offset + page_size],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=pages,
+    )
+
+
+def read_overview_summary(conn: Connection) -> OverviewSummary:
+    full = read_overview(conn)
+    return OverviewSummary(
+        counts=full.counts,
+        categories=full.categories,
+        regions=full.regions,
+        sources=full.sources,
+        tenders=[],
+        tenders_omitted=True,
+        total_tenders=len(full.tenders),
+        coverage=full.coverage,
+        buckets=full.buckets,
+        disposition_counts=full.disposition_counts,
+        confirmed_relevant=full.confirmed_relevant,
+        confirmed_equipment=full.confirmed_equipment,
+        target_region_confirmed=full.target_region_confirmed,
+    )
 
 
 def read_overview(conn: Connection) -> Overview:

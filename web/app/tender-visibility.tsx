@@ -62,10 +62,10 @@ export function tenderScopeLabel(selection: TenderSelection, category?: string, 
 }
 
 const statusPresentation: [TenderBucket, Tone][] = [
-  ["verified_active", "ok"], ["verified_upcoming", "ok"], ["published_upcoming", "neutral"],
+  ["verified_active", "ok"], ["verified_upcoming", "ok"], ["published_upcoming", "info"],
   ["cancelled", "bad"], ["expired", "neutral"], ["excluded", "neutral"],
   ["outside_target", "neutral"], ["non_qualifying", "neutral"], ["reverse_auction", "neutral"],
-  ["likely_active", "warn"], ["human_review", "warn"], ["buyer_clarification", "warn"],
+  ["likely_active", "info"], ["human_review", "warn"], ["buyer_clarification", "warn"],
   ["external_blocked", "warn"], ["deadline_unknown", "warn"], ["awaiting_verification", "warn"],
 ];
 

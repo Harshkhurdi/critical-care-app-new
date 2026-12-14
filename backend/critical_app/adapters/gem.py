@@ -164,10 +164,58 @@ class RegionalQuery:
     department: str = ""
 
 
-# Append new entries to preserve the checkpoint numbering of existing runs (keep total < 100).
+# Append new entries to preserve the checkpoint numbering of existing runs.
 # Values are the category options and exact ministry, organization and consignee
 # choices offered by the public Advanced Search form, including significant case/space,
 # plus appended generic/custom BOQ and buyer-anchored public listing searches.
+REGIONAL_QUERY_STRIDE = 10_000
+REGIONAL_WINDOW_STRIDE = 100
+REGIONAL_ORDINAL_STRIDE = REGIONAL_WINDOW_STRIDE * REGIONAL_QUERY_STRIDE
+LEGACY_REGIONAL_ORDINAL_STRIDE = 1_000
+LEGACY_REGIONAL_WINDOW_STRIDE = 100
+MAX_PG_INT32 = 2_147_483_647
+
+
+def encode_regional_page_number(ordinal: int, window: int, index: int) -> int:
+    """Collision-proof regional checkpoint page number supporting up to 9,999 queries and 100 windows."""
+    if type(ordinal) is not int or ordinal < 1:
+        raise ValueError("Regional page ordinal must be a positive integer.")
+    if type(window) is not int or not 0 <= window < REGIONAL_WINDOW_STRIDE:
+        raise ValueError(f"Regional window index must be between 0 and {REGIONAL_WINDOW_STRIDE - 1}.")
+    if type(index) is not int or not 1 <= index < REGIONAL_QUERY_STRIDE:
+        raise ValueError(f"Regional query index must be between 1 and {REGIONAL_QUERY_STRIDE - 1}.")
+    encoded = REGIONAL_ORDINAL_STRIDE * ordinal + REGIONAL_QUERY_STRIDE * window + index
+    if encoded > MAX_PG_INT32:
+        raise ValueError("Encoded regional page number exceeds PostgreSQL 32-bit integer range.")
+    return encoded
+
+
+def legacy_regional_page_number(ordinal: int, window: int, index: int) -> int | None:
+    """Return the pre-upgrade checkpoint page number if representable without collision."""
+    if (type(ordinal) is int and 1 <= ordinal < 1000
+            and type(window) is int and 0 <= window < 10
+            and type(index) is int and 1 <= index < 100):
+        return LEGACY_REGIONAL_ORDINAL_STRIDE * ordinal + LEGACY_REGIONAL_WINDOW_STRIDE * window + index
+    return None
+
+
+def decode_regional_page_number(page_number: int) -> tuple[int, int, int]:
+    """Decode (ordinal, window, query_index) from either new stride or legacy persisted checkpoints."""
+    if type(page_number) is not int or page_number < LEGACY_REGIONAL_ORDINAL_STRIDE or page_number > MAX_PG_INT32:
+        raise ValueError("Invalid GeM regional checkpoint page number.")
+    if page_number >= REGIONAL_ORDINAL_STRIDE:
+        ordinal, remainder = divmod(page_number, REGIONAL_ORDINAL_STRIDE)
+        window, index = divmod(remainder, REGIONAL_QUERY_STRIDE)
+        if ordinal >= 1 and 0 <= window < REGIONAL_WINDOW_STRIDE and 1 <= index < REGIONAL_QUERY_STRIDE:
+            return ordinal, window, index
+        raise ValueError("Invalid GeM regional checkpoint page number.")
+    ordinal, remainder = divmod(page_number, LEGACY_REGIONAL_ORDINAL_STRIDE)
+    window, index = divmod(remainder, LEGACY_REGIONAL_WINDOW_STRIDE)
+    if 1 <= ordinal < 1000 and 0 <= window < 10 and 1 <= index < 100:
+        return ordinal, window, index
+    raise ValueError("Invalid legacy GeM regional checkpoint page number.")
+
+
 CONSIGNEE_WINDOWS = (3, 4, 7, 7, 9)
 REGIONAL_QUERIES = (
     RegionalQuery("icu-ventilators-v2", "category", "home_medi_resp_posi_ic30503835"),
@@ -849,27 +897,37 @@ class GeMAdapter(ListingAdapter):
         index, _ = REGIONAL_BY_KEY[query.key]
         key = f"deep:regional-{query.key}:w{window}:{start.isoformat()}:{end.isoformat()}:{ordinal}"
         url = LISTING if query.form in KEYWORD_REGIONAL_FORMS else ADVANCED
-        return PageSpec(key, 1000 * ordinal + 100 * window + index, url)
+        return PageSpec(key, encode_regional_page_number(ordinal, window, index), url)
 
     @classmethod
     def regional_position(cls, page):
         if page is None or page.url not in {ADVANCED, LISTING}:
             return None
-        match = re.fullmatch(r"deep:regional-([a-z0-9-]+):w([0-9]):(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):([1-9][0-9]*)", page.key, re.ASCII)
+        match = re.fullmatch(
+            r"deep:regional-([a-z0-9-]+):w([0-9]{1,2}):(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2}):([1-9][0-9]*)",
+            page.key,
+            re.ASCII,
+        )
         if not match:
             return None
         key, window, start, end, ordinal = match.groups()
         if key not in REGIONAL_BY_KEY:
             return None
-        _, query = REGIONAL_BY_KEY[key]
+        index, query = REGIONAL_BY_KEY[key]
         try:
             start, end = date.fromisoformat(start), date.fromisoformat(end)
             window, ordinal = int(window), int(ordinal)
+            expected = cls.regional_page(query, window, start, end, ordinal)
         except ValueError:
             return None
+        accepted_numbers = {expected.number}
+        legacy_number = legacy_regional_page_number(ordinal, window, index)
+        if legacy_number is not None:
+            accepted_numbers.add(legacy_number)
         if (window >= len(query.windows) or (end - start).days + 1 != query.windows[window]
                 or (query.form in KEYWORD_REGIONAL_FORMS and ordinal > MAX_DEEP_CAP)
-                or page != cls.regional_page(query, window, start, end, ordinal)):
+                or page.key != expected.key or page.url != expected.url
+                or page.number not in accepted_numbers):
             return None
         return query, window, start, end, ordinal
 

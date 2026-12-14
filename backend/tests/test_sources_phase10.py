@@ -194,7 +194,8 @@ def test_gem_phase10_appended_categories_preserve_existing_checkpoints():
     adapter = gem.GeMAdapter()
     plans = adapter.plan_comprehensive(date(2026, 12, 2))
     assert plans[0].key == "deep:regional-icu-ventilators-v2:w0:2026-12-02:2026-12-31:1"
-    assert plans[0].number == 1001
+    assert plans[0].number == gem.encode_regional_page_number(1, 0, 1)
+    assert adapter.accepts_page(gem.PageSpec(plans[0].key, 1001, plans[0].url))
     assert len({p.key for p in plans}) == len(plans)
     assert len({p.number for p in plans}) == len(plans)
     category_values = {q.value for q in gem.REGIONAL_QUERIES if q.form == "category"}
@@ -213,7 +214,7 @@ def test_source_requirements_distinguishes_82_requirements_from_23_adapters_and_
     migrate()
     total_requirements = sum(len(entries) for entries in REQUIRED.values())
     assert total_requirements == 87
-    assert len(ADAPTERS) == 28
+    assert len(ADAPTERS) == 46
     assert "aiims-jammu" in ADAPTERS
 
     audits = source_audits()
@@ -221,7 +222,7 @@ def test_source_requirements_distinguishes_82_requirements_from_23_adapters_and_
         assert audits[baseline_partial]["classification"] == "automated_partial"
         assert audits[baseline_partial]["checked_date"] >= "2026-12-02"
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
-    assert audits["tmc"]["classification"] == "permission_required"
+    assert audits["tmc"]["classification"] == "blocked_by_portal"
 
     with database_engine().begin() as conn:
         conn.exec_driver_sql("""

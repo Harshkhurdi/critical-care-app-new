@@ -49,6 +49,20 @@ PORTALS = {
     "haryana-etenders": "https://etenders.hry.nic.in/nicgep/app",
     "uttarakhand-etenders": "https://uktenders.gov.in/nicgep/app",
 }
+# Clean session-safe portal home/root URLs for human CAPTCHA bootstrap.
+# Never store or open session-bound deep URLs (?session=T, ?sp=..., ?page=FrontEnd*).
+CLEAN_PORTAL_ENTRY_URLS = {
+    "cppp": "https://eprocure.gov.in/eprocure/app",
+    "cppp-epublish": "https://eprocure.gov.in/epublish/app",
+    "defence-eproc": "https://defproc.gov.in/nicgep/app",
+    "punjab-eproc": "https://eproc.punjab.gov.in/",
+    "chandigarh-etenders": "https://etenders.chd.nic.in/nicgep/app",
+    "hp-etenders": "https://hptenders.gov.in/nicgep/app",
+    "jk-etenders": "https://jktenders.gov.in/nicgep/app",
+    "haryana-etenders": "https://etenders.hry.nic.in/nicgep/app",
+    "uttarakhand-etenders": "https://uktenders.gov.in/",
+}
+TENDER_REF_PATTERN = re.compile(r"\b(20\d{2}_[A-Z0-9]{2,16}_\d{3,12}_\d{1,4})\b")
 LATEST_SCOPE = (
     "Observed the rolling latest notices and corrigenda on the public landing page. "
     "The wider tender search and individual notice documents remain unverified."
@@ -522,6 +536,80 @@ def parse_nic_home(html: str, page: PageSpec) -> list[dict]:
                 "listed_opening": opening,
             })
     return notices
+
+
+def clean_portal_entry_url(source_key: str, fallback_url: str | None = None) -> str:
+    """Return a clean, session-safe portal home/root URL for interactive CAPTCHA bootstrap."""
+    if source_key in CLEAN_PORTAL_ENTRY_URLS:
+        return CLEAN_PORTAL_ENTRY_URLS[source_key]
+    if fallback_url:
+        parsed = urlsplit(fallback_url)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            # Strip query and fragment so stale session/component/sp parameters are never reused.
+            path = parsed.path or "/"
+            return f"{parsed.scheme}://{parsed.netloc}{path}"
+    return ""
+
+
+def build_captcha_target_context(
+    source_key: str,
+    page_key: str,
+    page_number: int | None = None,
+    *,
+    url: str | None = None,
+    reason: str | None = None,
+    tender_ref: str | None = None,
+) -> dict:
+    """Build structured, session-free target context describing a CAPTCHA-blocked fetch."""
+    context: dict = {"page_key": page_key}
+    if page_number is not None:
+        context["page_number"] = int(page_number)
+
+    detected_ref = tender_ref
+    if not detected_ref:
+        for candidate in (page_key, url or "", reason or ""):
+            if m := TENDER_REF_PATTERN.search(candidate):
+                detected_ref = m.group(1)
+                break
+    if detected_ref:
+        context["tender_ref"] = detected_ref
+
+    if page_key.startswith("organisation:"):
+        org_key = page_key.removeprefix("organisation:")
+        org_map = dict(ORGANISATIONS.get(source_key, ()))
+        org_name = org_map.get(org_key, org_key.replace("-", " ").title())
+        context["target_kind"] = "organisation"
+        context["organisation"] = org_name
+        context["organisation_key"] = org_key
+        context["description"] = f"Tenders by Organisation: {org_name}"
+    elif match := CLOSING_KEY.fullmatch(page_key):
+        day, ordinal = match.groups()
+        context["target_kind"] = "closing_today"
+        context["day"] = day
+        context["ordinal"] = int(ordinal)
+        context["description"] = f"Tenders Closing Today ({day}, page {ordinal})"
+    elif match := WEEK_KEY.fullmatch(page_key):
+        day, ordinal = match.groups()
+        context["target_kind"] = "closing_week"
+        context["day"] = day
+        context["ordinal"] = int(ordinal)
+        context["description"] = f"Tenders Closing Within 7 Days ({day}, page {ordinal})"
+    elif page_key == "latest-home":
+        context["target_kind"] = "latest_home"
+        context["description"] = "Portal Active Tenders / Latest Notices"
+    elif "nit" in page_key.lower() or "document" in page_key.lower():
+        context["target_kind"] = "nit_download"
+        context["description"] = (
+            f"NIT document download for {detected_ref}" if detected_ref else f"NIT document download ({page_key})"
+        )
+    elif detected_ref:
+        context["target_kind"] = "tender_detail"
+        context["description"] = f"Tender detail for {detected_ref}"
+    else:
+        context["target_kind"] = "search"
+        context["description"] = (reason or f"Portal listing ({page_key})")[:240]
+
+    return context
 
 
 def nic_adapters() -> dict[str, ListingAdapter]:

@@ -10,7 +10,12 @@ test("loads live database metrics and opens an official notice", async ({ page, 
 
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  const loaded = page.waitForResponse((response) => response.url().endsWith("/backend/overview"));
+  const loaded = page.waitForResponse(
+    (response) =>
+      (response.url().endsWith("/backend/overview/summary") ||
+        response.url().endsWith("/backend/overview")) &&
+      response.ok(),
+  );
   await page.goto("/");
   expect((await loaded).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();

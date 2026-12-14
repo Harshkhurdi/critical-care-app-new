@@ -151,7 +151,7 @@ Exported as `REGIONAL_ADAPTERS = {"hites": HITES_ADAPTER, "aims-mohali": AIMS_MO
 | `aimss` | AIMSS Chamiana | `https://aimsschamiana.edu.in/tender.php` | `04:11–04:20`: `OK` (10 cards, 10 PDFs) | `robots.txt` OK; zero reproduction restriction | **`automated_partial` (NEW)** |
 | `rpgmc-tanda` | Dr. RPGMC Tanda | `https://rpgmc.ac.in/tenders/` | `04:09:53`: `OK` (49 rows, 29 PDFs; slow ~15s host) | `robots.txt` OK; zero reproduction restriction | **`automated_partial` (NEW)** |
 | `hpmscl` | HPMSCL | `https://hptenders.gov.in/nicgep/app` | `04:08:22`: `HTTP 302 Announcement.html` | Monitored via `hp-etenders` `organisation:medical-services` | `shared_publication` |
-| `gmc-nahan` | Dr. YSPGMC Nahan | `https://yspgmc.org/robots.txt` | `04:10:12`: `301` → `osakasushi1.com` (expired/squatted!) | Strictly rejected; monitored via `hp-etenders` + GeM | `shared_publication` |
+| `gmc-nahan` | Dr. YSPGMC Nahan | *(legacy domain retired/squatted — removed from catalog)* | `04:10:12`: redirected to unrelated third-party domain | Strictly rejected; monitored via `hp-etenders` + GeM | `shared_publication` |
 | `slbsgmch-nerchowk` | SLBSGMCH Nerchowk | `https://slbsgmchmandi.com/robots.txt` | `04:10:10`: `TLS_VERIFICATION_FAILED` | Untrusted TLS cert | `manual_only` |
 | `gmc-hamirpur` | GMC Hamirpur | `https://www.rgmchamirpur.org/robots.txt` | `04:10:11`: `302` → `index.php` (`ROBOTS_UNVERIFIED`) | Cannot verify `robots.txt` | `manual_only` |
 | `nhm-himachal` | NHM Himachal | `https://nhm.hp.gov.in/robots.txt` | `04:10:12`: `ACCESS_DENIED` (`HTTP 403`) | Denied automated access | `manual_only` |

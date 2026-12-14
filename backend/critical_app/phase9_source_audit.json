@@ -21,7 +21,7 @@
     "url": "https://api.hllhites.com/hites/service/website/tender",
     "classification": "automated_partial",
     "checked_date": "2026-12-06",
-    "detail": "Validated live 6 Dec 2026 (04:16–04:20 IST): robots.txt permitted on both hllhites.com and api.hllhites.com, zero reproduction restriction page (footer policy links are '#'). Public JSON API (api.hllhites.com/hites/service/website/tender + tenderFile) returned 55 live active tenders, including 4 active Dec 21 2026 CCHB critical-care bids (GEM/2026/B/8304209 ICU Ventilator, GEM/2026/B/8302514 & 8302296 Multipara Monitors, GEM/2026/B/8302151 Syringe Infusion Pump) and GEM/2026/B/8358375 (AIIMS Rewari, Haryana) with verified %PDF-1.4 files. New HITESAdapter implemented in regional_institutions.py (ready for ADAPTERS wiring). Archived tenders (/tenders/archieveTender), NOA awards, and GeM/CPPP consignee delivery schedules remain manual."
+    "detail": "Validated live 6 Dec 2026 (04:16–04:20 IST): robots.txt permitted on both hllhites.com and api.hllhites.com, zero reproduction restriction page (footer policy links are '#'). Public JSON API (api.hllhites.com/hites/service/website/tender + tenderFile) returned 55 live active tenders, including 4 active Dec 21 2026 CCHB critical-care bids (GEM/2026/B/8304209 ICU Ventilator, GEM/2026/B/8302514 & 8302296 Multipara Monitors, GEM/2026/B/8302151 Syringe Infusion Pump) and GEM/2026/B/8358375 (AIIMS Rewari, Haryana) with verified %PDF-1.4 files. HITESAdapter is wired into ADAPTERS (including bounded regional archive searches via plan_archive() in deep/comprehensive scans). NOA awards and GeM/CPPP consignee delivery schedules remain manual."
   },
   "icmr": {
     "url": "https://www.icmr.gov.in/tenders",
@@ -45,7 +45,7 @@
     "url": "https://aimsmohali.punjab.gov.in/en/tenders/",
     "classification": "automated_partial",
     "checked_date": "2026-12-06",
-    "detail": "Validated live 6 Dec 2026 (04:14–04:20 IST): canonical /en/tenders/ behind root 302 redirect is robots-permitted with no published copyright/reproduction restriction (footer policy links are empty). Single-page table (SNo, Titles, Date, Documents) returned 23 dated rows through 2 Dec 2026 with 22 first-party PDFs (/media/documents/*.pdf). New AIMSMohaliAdapter implemented in regional_institutions.py (ready for ADAPTERS wiring). Listed dates are publication dates, not verified closing deadlines; Punjab eProcurement (GePNIC 2X lists AIMS Mohali under DMER) and GeM separately publish bids."
+    "detail": "Validated live 6 Dec 2026 (04:14–04:20 IST): canonical /en/tenders/ behind root 302 redirect is robots-permitted with no published copyright/reproduction restriction (footer policy links are empty). Single-page table (SNo, Titles, Date, Documents) returned 23 dated rows through 2 Dec 2026 with 22 first-party PDFs (/media/documents/*.pdf). AIMSMohaliAdapter is wired into ADAPTERS. Listed dates are publication dates, not verified closing deadlines; Punjab eProcurement (GePNIC 2X lists AIMS Mohali under DMER) and GeM separately publish bids."
   },
   "pilbs-mohali": {
     "url": "https://eproc.punjab.gov.in/nicgep/app",
@@ -55,9 +55,10 @@
   },
   "bbmb-nangal": {
     "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:09:39 IST): both bbmb.gov.in/robots.txt and www.bbmb.gov.in/robots.txt returned HTTP 302 to error.htm (ROBOTS_UNVERIFIED). Manual lookup: check bbmb.gov.in in browser and search CPPP (eprocure.gov.in) / GeM by buyer 'Bhakra Beas Management Board' / 'BBMB Hospital Nangal' (e.g., 2026_BBMB_287024_1)."
+    "classification": "temporarily_unavailable",
+    "shared_with": "cppp",
+    "checked_date": "2026-12-14",
+    "detail": "Re-probed live 14 Dec 2026 (temporarily_unavailable): bbmb.gov.in/robots.txt (RFC 9309) and homepage load HTTP 200, but /tenderslist.htm and /tenderslist-hi.htm return HTTP 500 Internal Server Error. Monitor via CPPP (Bhakra Beas Management Board) and GeM until tenderslist.htm recovers."
   },
   "aiims-bathinda": {
     "url": "https://eprocure.gov.in/eprocure/app",
@@ -66,10 +67,10 @@
     "detail": "Re-verified live 6 Dec 2026 (04:13 IST): aiimsbathinda.edu.in/WebsitePolicy.aspx (Last Updated 15 July 2025) explicitly states 'The material may be downloaded without requiring specific prior permission. Any other proposed use of the material is subject to the approval of AIIMS'. Institutional Procurements.aspx also returned HTTP 302. Strictly withheld; monitor via GeM buyer queries ('AIIMS Bathinda') and CPPP."
   },
   "phsc": {
-    "url": "https://eproc.punjab.gov.in/nicgep/app",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:09:29 IST): phsc.punjab.gov.in/robots.txt failed TLS/SSL connection (SSLError). Punjab eProcurement recovered onto GePNIC 2X (04:08 IST) where the public active-org list confirms PHSC, while org-filtered search enforces CAPTCHA. Manual lookup via Punjab eProcurement (Health and Family Welfare -> Punjab Health System Corporation -> Medical Wing) and GeM."
+    "url": "https://phsc.punjab.gov.in/en/tendersProcurement",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: phsc.punjab.gov.in/robots.txt returned HTTP 200 (Allow: /) via scoped OP_LEGACY_SERVER_CONNECT with strict DigiCert cert + hostname verification. Procurement Wing, Others, and Engg. Wing (Deep) are wired in ADAPTERS with auto_documents=True; Punjab eProcurement and GeM separately publish bids."
   },
   "punjab-health": {
     "url": "https://eproc.punjab.gov.in/nicgep/app",
@@ -117,34 +118,34 @@
     "detail": "Re-verified live 6 Dec 2026 (04:10:32 IST): tmc.gov.in/TERMPOLI returned HTTP 200 and explicitly states 'Contents of this portal shall not be reproduced partially or fully, without due permission from TMC'. Strictly withheld; use CPPP under Tata Memorial Centre / HBCH Mullanpur / Sangrur."
   },
   "esic": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:33–04:11 IST): www.esic.gov.in/robots.txt returned HTTP 301 to esic.gov.in/robots.txt which returned HTTP 302 to /404 (ROBOTS_UNVERIFIED), and ESIC copyright policy requires prior permission for material reproduction. Monitor via CPPP and GeM by ESIC branch."
+    "url": "https://esic.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: esic.gov.in/robots.txt soft-404 handled per RFC 9309. Public table (._tbl-grid, pages 1-3 Quick / 1-6 Deep) with direct /attachments/tenderfile/*.pdf links (disjoint from the 4 regional ESIC slices) is wired in ADAPTERS with auto_documents=True."
   },
   "esic-punjab-chandigarh": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified 6 Dec 2026: ESIC Ludhiana and Chandigarh units publish via esic.gov.in (ROBOTS_UNVERIFIED + reproduction permission required), CPPP, and GeM. Monitor via CPPP and GeM buyer queries for ESIC Model Hospital Ludhiana / Chandigarh."
+    "url": "https://esic.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: ESIC state=18 (Punjab/Chandigarh) filter plus national sweep (excluding Baddi/HP) with direct /attachments/tenderfile/*.pdf links is wired in ADAPTERS with auto_documents=True."
   },
   "esic-haryana": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified 6 Dec 2026: ESIC Medical College & Hospital Faridabad and ESIC Hospital Gurugram/Manesar publish via esic.gov.in (ROBOTS_UNVERIFIED + reproduction permission required), CPPP, and GeM. Monitor via CPPP and GeM buyer queries."
+    "url": "https://esic.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: ESIC state=8 (Haryana) filter plus national sweep with direct /attachments/tenderfile/*.pdf links is wired in ADAPTERS with auto_documents=True."
   },
   "esic-baddi": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Checked 6 Dec 2026: ESIC Model Hospital Baddi (Himachal Pradesh) publishes institutional notices under esic.gov.in (robots.txt 301/302 ROBOTS_UNVERIFIED + copyright reproduction permission required) and national portals. Monitor manually via CPPP and GeM under ESIC Model Hospital Baddi / Regional Office Himachal Pradesh."
+    "url": "https://esic.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: ESIC state=9 (Himachal Pradesh / Baddi) filter plus national sweep with direct /attachments/tenderfile/*.pdf links is wired in ADAPTERS with auto_documents=True."
   },
   "esic-rudrapur": {
-    "url": "https://eprocure.gov.in/eprocure/app",
-    "classification": "permission_required",
-    "checked_date": "2026-12-06",
-    "detail": "Checked 6 Dec 2026: ESIC Hospital Rudrapur (Uttarakhand) publishes institutional notices under esic.gov.in (robots.txt 301/302 ROBOTS_UNVERIFIED + copyright reproduction permission required) and national portals. Monitor manually via CPPP and GeM under ESIC Hospital Rudrapur / Regional Office Dehradun."
+    "url": "https://esic.gov.in/tenders",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked and verified live 14 Dec 2026: ESIC state=22 (Uttarakhand / Rudrapur) filter plus national sweep with direct /attachments/tenderfile/*.pdf links is wired in ADAPTERS with auto_documents=True."
   },
   "gmch-sector32": {
     "url": "https://etenders.chd.nic.in/nicgep/app",
@@ -180,13 +181,13 @@
     "url": "https://aimsschamiana.edu.in/tender.php",
     "classification": "automated_partial",
     "checked_date": "2026-12-06",
-    "detail": "Validated live 6 Dec 2026 (04:11–04:20 IST): aimsschamiana.edu.in/tender.php is robots-permitted with zero reproduction restriction and returned 10 structured tender cards with 10 first-party PDF links (/tender/tender_*.pdf), including 2026 medical equipment procurement & cancellation notices (Spy Glass Digital Controller, BiPolar Electrohydraulic Lithotripsy System, CTVS surgical items). New AIMSSChamianaAdapter implemented in regional_institutions.py (ready for ADAPTERS wiring). Cards omit visible closing dates; Himachal Pradesh eTenders (DMER -> AIMSS) and GeM separately publish bids."
+    "detail": "Validated live 6 Dec 2026 (04:11–04:20 IST): aimsschamiana.edu.in/tender.php is robots-permitted with zero reproduction restriction and returned 10 structured tender cards with 10 first-party PDF links (/tender/tender_*.pdf), including 2026 medical equipment procurement & cancellation notices (Spy Glass Digital Controller, BiPolar Electrohydraulic Lithotripsy System, CTVS surgical items). AIMSSChamianaAdapter is wired into ADAPTERS. Cards omit visible closing dates; Himachal Pradesh eTenders (DMER -> AIMSS) and GeM separately publish bids."
   },
   "rpgmc-tanda": {
     "url": "https://rpgmc.ac.in/tenders/",
     "classification": "automated_partial",
     "checked_date": "2026-12-06",
-    "detail": "Validated live 6 Dec 2026 (04:09:53 IST): recovered from Dec 2 timeout; rpgmc.ac.in/tenders/ is robots-permitted with zero copyright/reproduction restriction and returned 49 dated table rows (Date, Details; 90,605 bytes) including 2026/2025 equipment notices (LED Light Source, insulin pumps, 23.09.2026 Notice) and first-party /wp-content/uploads/ PDFs. New RPGMCTandaAdapter implemented in regional_institutions.py (ready for ADAPTERS wiring). Note: host exhibits ~15s response latency (intermittent TIMEOUT observed at 04:20 IST); also monitor HP eTenders (DMER -> DRPGMC Tanda) and GeM."
+    "detail": "Validated live 6 Dec 2026 (04:09:53 IST): recovered from Dec 2 timeout; rpgmc.ac.in/tenders/ is robots-permitted with zero copyright/reproduction restriction and returned 49 dated table rows (Date, Details; 90,605 bytes) including 2026/2025 equipment notices (LED Light Source, insulin pumps, 23.09.2026 Notice) and first-party /wp-content/uploads/ PDFs. RPGMCTandaAdapter is wired into ADAPTERS. Note: host exhibits ~15s response latency (intermittent TIMEOUT observed at 04:20 IST); also monitor HP eTenders (DMER -> DRPGMC Tanda) and GeM."
   },
   "hpmscl": {
     "url": "https://hptenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
@@ -200,7 +201,7 @@
     "classification": "shared_publication",
     "shared_with": "hp-etenders",
     "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:10:12–04:11 IST): legacy yspgmc.org redirects HTTP 301 to an unrelated external domain (osakasushi1.com — strictly rejected). Official procurement publishes via Himachal Pradesh eTenders (DMER -> DYSPGMC Nahan; under NIC maintenance 6 Dec 04:08 IST) and GeM buyer-state query 'Dr YASHWANT SINGH PARMAR MEDICAL COLLEGE NAHAN'."
+    "detail": "Checked live 6 Dec 2026: no active institutional domain is available for GMC Nahan. Official procurement publishes via Himachal Pradesh eTenders (DMER -> DYSPGMC Nahan; under NIC maintenance 6 Dec 04:08 IST) and GeM buyer-state query 'Dr YASHWANT SINGH PARMAR MEDICAL COLLEGE NAHAN'."
   },
   "slbsgmch-nerchowk": {
     "url": "https://slbsgmchmandi.com/noticeboard",
@@ -233,10 +234,10 @@
     "detail": "Re-checked live 6 Dec 2026 (04:09:40–04:12 IST): /Notices.aspx and /Page.aspx?slug=equipment-tenders (both Active and All Published filters) still returned '0 tender(s) found / Showing 0–0 of 0'. Haryana eTenders remained under NIC maintenance (HTTP 302 Announcement.html). Manual lookup via Haryana eTenders (when recovered) and GeM."
   },
   "mamc-agroha": {
-    "url": "https://etenders.hry.nic.in/nicgep/app",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:09:42 IST): mamc.edu.in/robots.txt returned HTTP 403 (ACCESS_DENIED). Manual lookup: check mamc.edu.in in browser and search Haryana eTenders (when recovered from NIC maintenance) and GeM by 'Maharaja Agrasen Medical College Agroha'."
+    "url": "https://mamc.edu.in/tenders/",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked via compliant Playwright Chromium 14 Dec 2026: mamc.edu.in/robots.txt returned HTTP 200 (permits /tenders/ and /wp-content/uploads/YYYY/MM/*). Wired in ADAPTERS with auto_documents=True and browser_documents=True; Haryana eTenders and GeM separately publish bids."
   },
   "bps-gmc": {
     "url": "https://bpsgmckhanpur.ac.in/",

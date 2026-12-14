@@ -1,4 +1,5 @@
 """Exact official routes and bounded document or source lookups for verification."""
+from collections.abc import Sequence
 from datetime import datetime
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 from critical_app.adapters import gem
 from critical_app.adapters.aiims_jammu import SOURCE as AIIMS_JAMMU_SOURCE, document_route as aiims_jammu_document_route
 from critical_app.adapters.bilaspur import BilaspurAdapter
+from critical_app.adapters.browser_fetch import fetch_binary_via_browser
 from critical_app.adapters.chamba import SOURCE as CHAMBA_SOURCE, chamba_attachment
 from critical_app.adapters.gem_corrigenda import check_corrigendum
 from critical_app.adapters.gem_global import GEM_GLOBAL_ORIGINAL
@@ -21,6 +23,7 @@ from critical_app.adapters.hll import (
     first_party_url as hll_file_url,
 )
 from critical_app.adapters.jkmscl import LISTING as JKMSCL_LISTING, SOURCE_KEY as JKMSCL_SOURCE, document_url as jkmscl_document_url
+from critical_app.adapters.kcgmc import NOTICE_PATH as KCGMC_NOTICE_PATH, SOURCE_KEY as KCGMC_SOURCE
 from critical_app.adapters.institutional import (
     IGMC_SOURCE, IGMC_URL, UHSR_SOURCE, UHSR_URL, igmc_document, uhsr_document_url,
 )
@@ -35,6 +38,7 @@ from critical_app.adapters.regional_institutions import (
 )
 from critical_app.adapters.rishikesh import LISTING as RISHIKESH_LISTING, RishikeshAdapter, document_url as rishikesh_document
 from critical_app.adapters.shkm import SOURCE as SHKM_SOURCE, shkm_document
+from critical_app.adapters.skims import SOURCE as SKIMS_SOURCE, document_url as skims_document_url
 from critical_app.adapters.types import FetchError
 from critical_app.amendment_documents import UPLOAD_HOST, upload_reference
 from critical_app.delivery_geography import classify_delivery
@@ -51,10 +55,70 @@ INSTITUTION_LISTINGS = {
     "rishikesh_listing": "aiims-rishikesh",
     "hll_listing": "hll",
 }
-AUTOMATIC_SOURCES = (
+STATIC_AUTOMATIC_SOURCES: tuple[str, ...] = (
     "gem", "gem-global", *INSTITUTION_LISTINGS.values(), AIIMS_JAMMU_SOURCE, UHSR_SOURCE, IGMC_SOURCE,
-    CHAMBA_SOURCE, SHKM_SOURCE, JKMSCL_SOURCE, ICMR, PATIALA, NHM, *REGIONAL_ADAPTERS.keys(),
+    CHAMBA_SOURCE, SHKM_SOURCE, JKMSCL_SOURCE, ICMR, PATIALA, NHM, SKIMS_SOURCE, KCGMC_SOURCE,
+    *REGIONAL_ADAPTERS.keys(),
 )
+DEFAULT_AUTO_DOCUMENT_EXTENSIONS: frozenset[str] = frozenset({
+    "pdf", "doc", "docx", "xls", "xlsx", "csv", "odt", "zip",
+})
+
+
+def _registered_adapters() -> dict:
+    from critical_app.adapters import ADAPTERS
+    return ADAPTERS
+
+
+def _auto_document_adapters() -> list[tuple[str, object]]:
+    return [
+        (source_key, adapter)
+        for source_key, adapter in _registered_adapters().items()
+        if getattr(adapter, "auto_documents", False) or getattr(adapter, "browser_documents", False)
+    ]
+
+
+def automatic_sources() -> tuple[str, ...]:
+    """Return static automatic sources plus any registered adapter declaring auto_documents = True."""
+    dynamic = (source_key for source_key, _ in _auto_document_adapters())
+    return tuple(dict.fromkeys((*STATIC_AUTOMATIC_SOURCES, *dynamic)))
+
+
+class _DynamicAutomaticSources(Sequence):
+    """Backward-compatible sequence view over automatic_sources()."""
+
+    def _snapshot(self) -> tuple[str, ...]:
+        return automatic_sources()
+
+    def __getitem__(self, index):
+        return self._snapshot()[index]
+
+    def __len__(self) -> int:
+        return len(self._snapshot())
+
+    def __iter__(self):
+        return iter(self._snapshot())
+
+    def __contains__(self, item) -> bool:
+        return item in self._snapshot()
+
+    def count(self, value) -> int:
+        return self._snapshot().count(value)
+
+    def __repr__(self) -> str:
+        return repr(self._snapshot())
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, _DynamicAutomaticSources):
+            return self._snapshot() == other._snapshot()
+        if isinstance(other, tuple):
+            return self._snapshot() == other
+        if isinstance(other, list):
+            return list(self._snapshot()) == other
+        return NotImplemented
+
+
+AUTOMATIC_SOURCES = _DynamicAutomaticSources()
 MIME = {
     "pdf": "application/pdf",
     "html": "text/html",
@@ -141,6 +205,81 @@ def validate_document_magic(kind: str, body: bytes) -> bool:
     return False
 
 
+def _adapter_hosts(adapter) -> frozenset[str]:
+    hosts = getattr(adapter, "document_hosts", ()) or ()
+    return frozenset(h.strip().lower() for h in hosts if isinstance(h, str) and h.strip())
+
+
+def _adapter_extensions(adapter) -> frozenset[str]:
+    declared = getattr(adapter, "document_extensions", None)
+    if declared is None:
+        return DEFAULT_AUTO_DOCUMENT_EXTENSIONS
+    normalized = {ext.strip().lower().lstrip(".") for ext in declared if isinstance(ext, str) and ext.strip()}
+    return frozenset(normalized & set(ALLOWED_CONTENT_TYPES))
+
+
+def _adapter_allowed_redirect_hosts(url: str) -> frozenset[str]:
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return frozenset()
+    redirect_hosts: set[str] = set()
+    for _, adapter in _auto_document_adapters():
+        if host in _adapter_hosts(adapter):
+            declared = getattr(adapter, "allowed_redirect_hosts", ()) or ()
+            redirect_hosts.update(h.strip().lower() for h in declared if isinstance(h, str) and h.strip())
+    return frozenset(redirect_hosts)
+
+
+def _browser_document_adapter_for_url(url: str) -> object | None:
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return None
+    for _, adapter in _registered_adapters().items():
+        if not getattr(adapter, "browser_documents", False):
+            continue
+        declared_redirects = {
+            h.strip().lower()
+            for h in (getattr(adapter, "allowed_redirect_hosts", ()) or ())
+            if isinstance(h, str) and h.strip()
+        }
+        if host in (_adapter_hosts(adapter) | declared_redirects):
+            return adapter
+    return None
+
+
+def _dynamic_adapter_document_route(value: str, parsed) -> tuple[str, str] | None:
+    host = (parsed.netloc or "").strip().lower()
+    if not host:
+        return None
+    for _, adapter in _auto_document_adapters():
+        if host not in _adapter_hosts(adapter):
+            continue
+        custom_router = getattr(adapter, "document_route", None)
+        if callable(custom_router):
+            route = custom_router(value)
+            if route is not None:
+                route_url, route_kind = route
+                route_kind = (route_kind or "").lower()
+                if isinstance(route_url, str) and route_kind in ALLOWED_CONTENT_TYPES:
+                    return route_url, route_kind
+            continue
+        if parsed.query or parsed.fragment:
+            continue
+        path = unquote(parsed.path, errors="replace")
+        if (
+            not path
+            or not all(ch == "\xa0" or ch.isprintable() for ch in path)
+            or any(bad in path for bad in ("\\", "\x00", "?", "#", "%", "\ufffd"))
+            or "//" in path
+            or any(part in {".", ".."} for part in path.split("/"))
+        ):
+            continue
+        kind = PurePosixPath(path).suffix.lower().lstrip(".")
+        if kind in _adapter_extensions(adapter):
+            return urlunsplit(("https", parsed.netloc, quote(path, safe="/+&()_-.~"), "", "")), kind
+    return None
+
+
 def document_route(value):
     if not isinstance(value, str) or len(value) > 1600 or not value.isprintable():
         return None
@@ -176,6 +315,13 @@ def document_route(value):
         if url.netloc == "gmcchamba.edu.in":
             link = chamba_attachment(value)
             return link if link and link[1] == "pdf" else None
+        if url.netloc == "skims.ac.in":
+            link = skims_document_url(value)
+            return (link, "pdf") if link else None
+        if url.netloc == "kcgmc.edu.in":
+            if not url.query and not url.fragment and KCGMC_NOTICE_PATH.fullmatch(url.path):
+                return f"https://kcgmc.edu.in{url.path}", "pdf"
+            return None
         if url.netloc == urlsplit(HLL_HOST).netloc:
             return (value, "pdf") if hll_file_url(value, "/file/download/reference/") else None
         if url.netloc == urlsplit(JKMSCL_LISTING).netloc and url.path.startswith("/pdf/"):
@@ -185,7 +331,7 @@ def document_route(value):
         if (url.query or url.fragment or not path.isprintable()
                 or any(c in path for c in ("\\", "?", "#", "%")) or "//" in path
                 or any(part in {".", ".."} for part in path.split("/"))):
-            return None
+            return _dynamic_adapter_document_route(value, url)
         if url.netloc == "bidplus.gem.gov.in" and re.fullmatch(
             r"/(?:showbidDocument|showradocumentPdf|showdirectradocumentPdf)/[1-9][0-9]{0,17}", path,
         ):
@@ -197,6 +343,9 @@ def document_route(value):
             return urlunsplit(("https", url.netloc, quote(path,safe="/-._~"), "", "")), kind
         if url.netloc == "aiimsrishikesh.edu.in" and rishikesh_document(RISHIKESH_LISTING, value):
             return urlunsplit(("https", url.netloc, quote(path,safe="/-._~"), "", "")), "pdf"
+        dynamic = _dynamic_adapter_document_route(value, url)
+        if dynamic is not None:
+            return dynamic
     except (UnicodeError, ValueError):
         pass
     return None
@@ -214,8 +363,35 @@ def retrieve_document(url):
             "UNSUPPORTED_FORMAT",
             f"The official attachment format '{kind or 'unknown'}' is not supported for automated retrieval.",
         )
-    check_robots(url, f"https://{urlsplit(url).netloc}/robots.txt")
-    body = public_get(url, content_type=allowed | {"application/octet-stream"}, limit=MAX_DOCUMENT_BYTES)
+    redirect_hosts = _adapter_allowed_redirect_hosts(url)
+    robots_url = f"https://{urlsplit(url).netloc}/robots.txt"
+    browser_adapter = _browser_document_adapter_for_url(url)
+    if browser_adapter is not None:
+        doc_hosts = _adapter_hosts(browser_adapter) | redirect_hosts
+        referer = getattr(browser_adapter, "document_referer", None)
+        if callable(referer):
+            referer = referer(url)
+        body, _content_type, _final_url = fetch_binary_via_browser(
+            url,
+            robots_url=robots_url,
+            referer=referer,
+            allowed_hosts=doc_hosts,
+            limit=MAX_DOCUMENT_BYTES,
+            use_chromium_default_ua=getattr(browser_adapter, "use_chromium_default_ua", True),
+            check_robots_in_browser=getattr(browser_adapter, "check_robots_in_browser", True),
+            allowed_content_types=allowed | {"application/octet-stream"},
+        )
+    elif redirect_hosts:
+        check_robots(url, robots_url, allowed_redirect_hosts=redirect_hosts)
+        body = public_get(
+            url,
+            content_type=allowed | {"application/octet-stream"},
+            limit=MAX_DOCUMENT_BYTES,
+            allowed_redirect_hosts=redirect_hosts,
+        )
+    else:
+        check_robots(url, robots_url)
+        body = public_get(url, content_type=allowed | {"application/octet-stream"}, limit=MAX_DOCUMENT_BYTES)
     if kind not in {"html", "htm"} and body.lstrip().startswith(b"<"):
         if has_captcha(body[:2_000_000].decode("utf-8", errors="replace")):
             raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.")

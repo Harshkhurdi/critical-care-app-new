@@ -11,8 +11,10 @@ from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from sqlalchemy.exc import SQLAlchemyError
 
+from critical_app.adapters.nic_portal import build_captcha_target_context, clean_portal_entry_url
 from critical_app.auto_verify import (
     NON_QUALIFYING_BOQ_SQL, OUTSIDE_TARGET_SQL, priority_tier_sql,
 )
@@ -311,6 +313,71 @@ def finish_page(claim, adapter, fetched):
         return True
 
 
+def _has_captcha_session_columns(conn) -> bool:
+    row = conn.execute(
+        """SELECT EXISTS(
+               SELECT 1 FROM pg_attribute
+               WHERE attrelid = 'scan_assistance'::regclass
+                 AND attname = 'entry_url'
+                 AND NOT attisdropped
+           )"""
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def commit_assisted_page(conn, *, scan_id, source_key, page_key, page_number, url, host, adapter, fetched, task_id=None):
+    """Ingest a human-assisted CAPTCHA-resolved page through the standard worker persistence path."""
+    scan = conn.execute('SELECT status,mode FROM scans WHERE id=%s FOR UPDATE', (scan_id,)).fetchone()
+    if scan is None:
+        raise ValueError('Scan for assistance task not found.')
+    status, mode = scan
+    pseudo_claim = Claim(scan_id, source_key, page_key, page_number, url, host, uuid4(), 1)
+    if mode == 'verify' and hasattr(adapter, 'persist_verify'):
+        result = adapter.persist_verify(conn, fetched)
+    else:
+        result = adapter.persist(conn, fetched)
+        save_listing_comparison(conn, pseudo_claim, fetched, adapter.parser_version)
+    if mode in {'quick', 'deep', 'comprehensive', 'reconcile'} and result.tender_ids:
+        queued = queue_listing_verification(conn, source_key, result.tender_ids)
+        if queued:
+            event(conn, scan_id, 'verification_queued',
+                  f'Queued {queued} candidate(s) for official verification.', source=source_key)
+    if mode in {'deep', 'comprehensive'} and fetched.followups:
+        with measure("pagination"):
+            added = append_discovered_pages(conn, pseudo_claim, adapter, fetched.followups, status)
+        if added:
+            event(conn, scan_id, 'pages_discovered',
+                  f'Added {added} additional official result page(s).', source=source_key, number=page_number)
+    conn.execute("""UPDATE scan_pages SET status='completed', completed_at=clock_timestamp(),lease_token=NULL,
+        lease_until=NULL,worker_id=NULL,error_code=NULL,detail=NULL,http_status=NULL,retryable=false,retry_at=NULL,
+        content_fingerprint=%s,parser_version=%s,tender_ids=%s,candidates=%s,observation_count=%s,
+        byte_length=%s,reported_results=%s,scope_limit=%s
+        WHERE scan_id=%s AND source_key=%s AND page_key=%s""",
+        (fetched.content_fingerprint, adapter.parser_version, result.tender_ids, result.candidates,
+         result.observation_count, fetched.byte_length, fetched.reported_results, fetched.scope_limit,
+         scan_id, source_key, page_key))
+    # Clear host CAPTCHA_REQUIRED block if no other open assistance tasks remain on this host.
+    other_open = conn.execute(
+        """SELECT EXISTS(
+               SELECT 1 FROM scan_assistance sa
+               JOIN scan_pages sp USING (scan_id, source_key, page_key)
+               WHERE sp.host=%s AND sa.status='open' AND (%s::uuid IS NULL OR sa.id <> %s::uuid)
+           )""",
+        (host, task_id, task_id),
+    ).fetchone()[0]
+    if not other_open:
+        conn.execute(
+            "UPDATE scan_hosts SET block_code=NULL WHERE host=%s AND block_code='CAPTCHA_REQUIRED'",
+            (host,),
+        )
+    event(conn, scan_id, 'page_completed',
+          f'Committed {result.observation_count} listing observations and {result.candidates} candidate(s) '
+          'via human-assisted CAPTCHA session.',
+          source=source_key, number=page_number)
+    settle(conn, scan_id, status)
+    return result
+
+
 def fail_page(claim, code, detail, *, http=None, retry_after=None):
     transient = code in TRANSIENT or code == 'HTTP_ERROR' and http is not None and (http in (408,429) or 500 <= http < 600)
     with transaction() as conn:
@@ -332,8 +399,31 @@ def fail_page(claim, code, detail, *, http=None, retry_after=None):
             WHERE host=%s AND lease_token=%s RETURNING host""",
             (retry_at, host_block, captcha_block, claim.host, claim.token)).fetchone()
         if host_updated and code == 'CAPTCHA_REQUIRED':
-            conn.execute('''INSERT INTO scan_assistance(scan_id,source_key,page_key,reason) VALUES (%s,%s,%s,%s)
-                ON CONFLICT DO NOTHING''', (claim.scan_id, claim.source_key, claim.page_key, detail))
+            entry_url = clean_portal_entry_url(claim.source_key, claim.url)
+            target_context = build_captcha_target_context(
+                claim.source_key, claim.page_key, claim.number, url=claim.url, reason=detail,
+            )
+            if _has_captcha_session_columns(conn):
+                conn.execute(
+                    '''INSERT INTO scan_assistance(
+                           scan_id,source_key,page_key,reason,session_state,entry_url,target_context,session_updated_at
+                       ) VALUES (%s,%s,%s,%s,'open',%s,%s,clock_timestamp())
+                       ON CONFLICT (scan_id,source_key,page_key) DO UPDATE
+                       SET reason=EXCLUDED.reason,
+                           entry_url=COALESCE(NULLIF(scan_assistance.entry_url, ''), EXCLUDED.entry_url),
+                           target_context=CASE
+                               WHEN scan_assistance.target_context = '{}'::jsonb THEN EXCLUDED.target_context
+                               ELSE scan_assistance.target_context
+                           END,
+                           updated_at=clock_timestamp()''',
+                    (claim.scan_id, claim.source_key, claim.page_key, detail, entry_url, Jsonb(target_context)),
+                )
+            else:
+                conn.execute(
+                    '''INSERT INTO scan_assistance(scan_id,source_key,page_key,reason) VALUES (%s,%s,%s,%s)
+                       ON CONFLICT DO NOTHING''',
+                    (claim.scan_id, claim.source_key, claim.page_key, detail),
+                )
         if owner is None:
             if host_updated and (code in ACCESS_BLOCKS or transient):
                 event(conn, claim.scan_id, 'host_restricted', detail, source=claim.source_key, number=claim.number,
