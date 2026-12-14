@@ -68,7 +68,11 @@ test("offers accessible mobile navigation and a persistent theme", async ({ page
 });
 
 test("shows live source analytics and PostgreSQL storage detail", async ({ page }) => {
+  const initialInsights = page.waitForResponse((response) =>
+    response.url().endsWith("/backend/insights?days=30") && response.ok(),
+  );
   await page.goto("/#insights");
+  await initialInsights;
   await expect(page.getByRole("heading", { name: "Source yield and scan outcomes" })).toBeVisible();
   const table = page.getByRole("region", { name: "Source yield and scan outcome table" });
   await expect(table.getByRole("cell", { name: "GeM All Bids" })).toBeVisible();

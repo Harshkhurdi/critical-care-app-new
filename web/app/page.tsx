@@ -7,22 +7,24 @@ import { AttachmentMonitor } from "./attachment-monitor";
 import { InstitutionsView } from "./components/InstitutionsView";
 import { NavigationShell } from "./components/NavigationShell";
 import { OverviewView } from "./components/OverviewView";
+import { PipelineView } from "./components/PipelineView";
 import { RateContractsView } from "./components/RateContractsView";
 import { Breakdown, SystemChecks } from "./components/SystemChecks";
 import { TendersView } from "./components/TendersView";
+import { TenderDetailDrawer } from "./components/TenderDetailDrawer";
 import { CoverageMatrix, SourceRequirements } from "./coverage-matrix";
 import { Badge, Panel, count, keyOf } from "./dashboard-ui";
 import { useHashState } from "./hooks/useHashState";
 import { usePolling } from "./hooks/usePolling";
-import { fetchHealth, fetchOverviewSummary } from "./lib/api";
-import type { EquipmentDimension, Health, Overview, RegisterState, Tender } from "./lib/types";
+import { fetchFullOverview, fetchHealth, fetchJson, fetchOverviewSummary, fetchPaginatedTenders } from "./lib/api";
+import type { EquipmentDimension, Health, Overview, PipelineSummary, RegisterState, Tender } from "./lib/types";
 import { ScanAssistance } from "./scan-assistance";
 import { ScanSchedule } from "./scan-schedule";
 import { ScanMonitor, ScanTimeline, SourceRecovery, scanMode, useScanWorkspace } from "./scan-workspace";
 import { StorageSettings } from "./storage-settings";
 import { TenderInsights } from "./tender-insights";
 import { defaultTenderSelection } from "./tender-visibility";
-import { VerificationJobs } from "./verification-jobs";
+import { VerificationJobs, type SelectedTenderHint } from "./verification-jobs";
 
 const equipment = [
   { key: "ventilators", label: "Ventilators", icon: Activity },
@@ -60,11 +62,17 @@ export default function Home() {
   const [theme, setTheme] = useState("system");
   const [health, setHealth] = useState<Health | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
+  const [pipelineSummary, setPipelineSummary] = useState<PipelineSummary | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [overviewError, setOverviewError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [lastChecked, setLastChecked] = useState<string | null>(null);
   const [openCaptchaOverride, setOpenCaptchaOverride] = useState<number | null>(null);
+  const [requestedTender, setRequestedTender] = useState<{
+    id: string;
+    hint?: SelectedTenderHint;
+  } | null>(null);
+  const [standaloneTender, setStandaloneTender] = useState<Tender | null>(null);
 
   const scanWorkspace = useScanWorkspace(["scan-monitor", "coverage", "activity"].includes(view));
 
@@ -74,15 +82,26 @@ export default function Home() {
     requestRef.current = controller;
     setLoading(true);
 
-    const [healthResult, overviewResult] = await Promise.allSettled([
+    const [healthResult, overviewResult, pipelineResult] = await Promise.allSettled([
       fetchHealth(controller.signal),
       fetchOverviewSummary(controller.signal),
+      fetchJson<PipelineSummary>("/backend/pipeline/summary", {
+        signal: controller.signal,
+        timeoutMs: 7500,
+      }),
     ]);
 
     if (requestRef.current !== controller) return;
 
     if (healthResult.status === "fulfilled") setHealth(healthResult.value);
     if (overviewResult.status === "fulfilled") setOverview(overviewResult.value.overview);
+    if (
+      pipelineResult.status === "fulfilled" &&
+      pipelineResult.value &&
+      typeof pipelineResult.value.active_count === "number"
+    ) {
+      setPipelineSummary(pipelineResult.value);
+    }
     setHealthError(healthResult.status === "rejected");
     setOverviewError(overviewResult.status === "rejected");
 
@@ -189,13 +208,82 @@ export default function Home() {
     [tenders],
   );
 
+  const handleSelectTender = useCallback(
+    async (tenderId: string, hint?: SelectedTenderHint) => {
+      if (view === "review-queue" || view === "tenders") {
+        setRequestedTender({ id: tenderId, hint });
+        return;
+      }
+      const existing = tenders.find((item) => item.key === tenderId);
+      if (existing) {
+        setStandaloneTender(existing);
+        return;
+      }
+      try {
+        if (hint?.bidNumber) {
+          const res = await fetchPaginatedTenders({
+            page: 1,
+            page_size: 20,
+            q: hint.bidNumber,
+            status: "discovered",
+          });
+          const found =
+            res.items.find((item) => item.key === tenderId) ??
+            res.items.find((item) => item.id === hint.bidNumber);
+          if (found) {
+            setStandaloneTender(found);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to full overview or synthetic shell
+      }
+      try {
+        const full = await fetchFullOverview();
+        const found = full.tenders?.find((item) => item.key === tenderId);
+        if (found) {
+          setStandaloneTender(found);
+          return;
+        }
+      } catch {
+        // Fall through to synthetic shell
+      }
+      setStandaloneTender({
+        key: tenderId,
+        id: hint?.bidNumber ?? tenderId,
+        title: hint?.title ?? "Untitled tender",
+        source: hint?.sourceName ?? "Official portal",
+        published: null,
+        deadline: hint?.closingDate ?? null,
+        url: hint?.officialUrl ?? null,
+        region: null,
+        category: null,
+        status: "review",
+        buckets: ["discovered"],
+        verification_reasons: [],
+        equipment_verification: "pending",
+        geography_verification: "pending",
+        deadline_verification: "pending",
+      });
+    },
+    [tenders, view],
+  );
+
+  const clearRequestedTender = useCallback(() => {
+    setRequestedTender(null);
+  }, []);
+
   const verificationWorkspacePanel =
     view === "review-queue" || view === "scan-monitor" ? (
       <Panel
         title="Verification Workspace"
         subtitle="Prioritized automatic verification queue, batch scopes and operator controls"
       >
-        <VerificationJobs tenderLabels={tenderLabelMap} onFinished={refresh} />
+        <VerificationJobs
+          tenderLabels={tenderLabelMap}
+          onFinished={refresh}
+          onSelectTender={(id, hint) => void handleSelectTender(id, hint)}
+        />
       </Panel>
     ) : null;
 
@@ -214,7 +302,19 @@ export default function Home() {
           scanStatus={scan?.status ?? null}
           scanUnavailable={Boolean(scanWorkspace.loadError || liveScan === undefined)}
           hasSourceIssues={hasSourceIssues}
+          requestedTenderId={requestedTender?.id ?? null}
+          requestedTenderHint={requestedTender?.hint ?? null}
+          onClearRequestedTender={clearRequestedTender}
           onChanged={refresh}
+        />
+      );
+      break;
+    case "pipeline":
+      content = (
+        <PipelineView
+          regions={regions}
+          onChanged={refresh}
+          onSelectTender={(t) => setStandaloneTender(t)}
         />
       );
       break;
@@ -238,6 +338,9 @@ export default function Home() {
             scanUnavailable={Boolean(scanWorkspace.loadError || liveScan === undefined)}
             hasSourceIssues={hasSourceIssues}
             reviewOnly
+            requestedTenderId={requestedTender?.id ?? null}
+            requestedTenderHint={requestedTender?.hint ?? null}
+            onClearRequestedTender={clearRequestedTender}
             onChanged={refresh}
           />
         </>
@@ -253,7 +356,7 @@ export default function Home() {
       );
       break;
     case "institutions":
-      content = <InstitutionsView overviewTenders={tenders} />;
+      content = <InstitutionsView overviewTenders={tenders} regions={regions} onChanged={refresh} />;
       break;
     case "coverage":
       content = (
@@ -332,6 +435,7 @@ export default function Home() {
     Boolean(overview) ||
     [
       "tenders",
+      "pipeline",
       "review-queue",
       "rate-contracts",
       "scan-monitor",
@@ -353,6 +457,7 @@ export default function Home() {
       openCaptchaCount={openCaptchaCount}
       activeScanRunning={activeScanRunning}
       reviewCount={overview?.counts?.review}
+      pipelineActiveCount={pipelineSummary?.active_count ?? null}
       mainRef={mainRef}
       onRefresh={() => {
         void refresh();
@@ -376,6 +481,14 @@ export default function Home() {
           <SystemChecks health={health} />
         </Panel>
       )}
+      {standaloneTender ? (
+        <TenderDetailDrawer
+          tender={standaloneTender}
+          regions={regions}
+          onClose={() => setStandaloneTender(null)}
+          onChanged={refresh}
+        />
+      ) : null}
     </NavigationShell>
   );
 }

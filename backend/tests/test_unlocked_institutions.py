@@ -356,12 +356,10 @@ def test_source_requirements_live_diagnostics_and_no_yspgmc_references():
     assert audits["bbmb-nangal"]["checked_date"] == "2026-12-14"
     assert "bbmb-nangal" not in ADAPTERS
 
-    # Remaining 7 genuinely blocked portals -> blocked_by_portal with indirect shared_with
+    # Remaining 5 WAF-blocked portals -> blocked_by_portal with indirect shared_with & interactive handoff
     blocked_expected = {
-        "gmc-hamirpur": "hp-etenders",
         "nhm-himachal": "hp-etenders",
         "himachal-district-hospitals": "hp-etenders",
-        "slbsgmch-nerchowk": "hp-etenders",
         "gmch-sector32": "chandigarh-etenders",
         "tmc": "cppp",
         "hbch-punjab": "cppp",
@@ -372,11 +370,22 @@ def test_source_requirements_live_diagnostics_and_no_yspgmc_references():
         assert audits[key]["checked_date"] == "2026-12-14"
         assert key not in ADAPTERS
 
+    # Wave 3 remediated shared_publication portals (covered via GeM + State eTenders)
+    for key, indirect in (
+        ("gmc-hamirpur", "hp-etenders"),
+        ("slbsgmch-nerchowk", "hp-etenders"),
+        ("hmscl", "haryana-etenders"),
+        ("hnbumu", "uttarakhand-etenders"),
+    ):
+        assert audits[key]["classification"] == "shared_publication", f"{key} should be shared_publication"
+        assert audits[key]["shared_with"] == indirect
+        assert key not in ADAPTERS
+
     # Non-automatable / dead / robots-disallowed sources remain honest
     assert audits["ireps"]["classification"] == "manual_only"
     assert "ireps" not in ADAPTERS
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
-    for dead_key in ("hmscl", "gmc-doda", "gmc-kathua", "hnbumu"):
+    for dead_key in ("gmc-doda", "gmc-kathua"):
         assert audits[dead_key]["classification"] == "manual_only"
         assert dead_key not in ADAPTERS
 

@@ -26,12 +26,17 @@ from .listings import (
     DISCOVERY_LAYERS, NON_QUALIFYING_PACKAGE, ListingAdapter, is_generic_medical_package, matches_for, stable_hash,
 )
 from .public_http import (
-    HTML_LIMIT, RESPONSE_TIMEOUT, SOCKET_TIMEOUT, TLS_CONTEXT, USER_AGENT, NoRedirect, access_error,
+    HTML_LIMIT, TLS_CONTEXT, USER_AGENT, NoRedirect, access_error,
     check_robots, error_type_name, has_captcha, is_remote_disconnect, read_body, retry_after, safe_target,
 )
 from .types import FetchedPage, FetchError, PageSpec
 
 log = logging.getLogger(__name__)
+
+# GeM search and status endpoints experience intermittent load spikes; use slightly
+# more generous timeouts than the generic public_http defaults (TLS remains strict).
+SOCKET_TIMEOUT = 12
+RESPONSE_TIMEOUT = 30
 
 ORIGIN = "https://bidplus.gem.gov.in"
 LISTING = f"{ORIGIN}/all-bids"
@@ -101,6 +106,30 @@ DEEP_SEARCH_TERMS = {
     "gem-buyer-mamc-agroha": "Agroha",
     "gem-buyer-gmc-srinagar-garhwal": "Garhwal",
     "gem-buyer-northern-railway-firozpur": "Ferozepur",
+    # Appended Wave 3 expanded critical-care / ICU / OT / neonatal / diagnostic keywords (strictly append-only).
+    "gem-hfnc": "HFNC",
+    "gem-bipap": "BiPAP",
+    "gem-cpap": "CPAP",
+    "gem-multipara-patient-monitor": "multipara patient monitor",
+    "gem-central-monitoring-system": "central monitoring system",
+    "gem-icu-bed": "ICU bed",
+    "gem-anaesthesia-workstation": "anaesthesia workstation",
+    "gem-abg-analyzer": "ABG analyzer",
+    "gem-neonatal-incubator": "neonatal incubator",
+    "gem-radiant-warmer": "radiant warmer",
+    "gem-phototherapy-unit": "phototherapy unit",
+    "gem-ecg-machine": "ECG machine",
+    "gem-ultrasound": "ultrasound",
+    "gem-portable-xray": "portable X-ray",
+    "gem-suction-apparatus": "suction apparatus",
+    "gem-video-laryngoscope": "video laryngoscope",
+    "gem-oxygen-concentrator": "oxygen concentrator",
+    "gem-medical-gas-pipeline": "medical gas pipeline",
+    "gem-autoclave": "autoclave",
+    "gem-ot-table": "OT table",
+    "gem-ot-light": "OT light",
+    "gem-dialysis-machine": "dialysis machine",
+    "gem-crash-cart": "crash cart",
 }
 GENERIC_BOQ_DEEP_KEYS: frozenset[str] = frozenset((
     "gem-hospital-equipment",
@@ -316,6 +345,57 @@ REGIONAL_QUERIES = (
     RegionalQuery("dept-chandigarh-health", "buyer-state", "N/A", "CHANDIGARH", watchlist_buyer_key="chandigarh-health", department="Health Department Chandigarh"),
     RegionalQuery("dept-hp-health", "buyer-state", "N/A", "HIMACHAL PRADESH", watchlist_buyer_key="himachal-health-dmer", department="Health and Family Welfare Department Himachal Pradesh"),
     RegionalQuery("dept-uk-health", "buyer-state", "N/A", "UTTARAKHAND", watchlist_buyer_key="uttarakhand-base-district-hospitals", department="Medical Health and Family Welfare Department Uttarakhand"),
+    # Appended Wave 3 explicit regional buyer-keyword coverage for remediated Uttarakhand, HP, and Chandigarh authorities (strictly append-only).
+    RegionalQuery("buyer-uk-medical-education", "buyer-keyword", "Medical Education Uttarakhand", watchlist_buyer_key="dme-dghfw-uttarakhand"),
+    RegionalQuery("buyer-uk-health-directorate", "buyer-keyword", "Medical Health Uttarakhand", watchlist_buyer_key="dme-dghfw-uttarakhand"),
+    RegionalQuery("buyer-nhm-uttarakhand", "buyer-keyword", "NHM Uttarakhand", watchlist_buyer_key="nhm-uttarakhand"),
+    RegionalQuery("buyer-gmc-doon", "buyer-keyword", "Doon Medical College", watchlist_buyer_key="gdmc-dehradun"),
+    RegionalQuery("buyer-gmc-haldwani", "buyer-keyword", "Medical College Haldwani", watchlist_buyer_key="gmc-haldwani"),
+    RegionalQuery("buyer-gmc-almora", "buyer-keyword", "Soban Singh Jeena", watchlist_buyer_key="gmc-almora"),
+    RegionalQuery("buyer-hnbumu", "buyer-keyword", "HNBUMU", watchlist_buyer_key="hnbumu"),
+    RegionalQuery("buyer-gmc-nahan", "buyer-keyword", "Medical College Nahan", watchlist_buyer_key="gmc-nahan"),
+    RegionalQuery("buyer-nhm-himachal", "buyer-keyword", "NHM Himachal", watchlist_buyer_key="nhm-himachal"),
+    RegionalQuery("buyer-gmc-hamirpur", "buyer-keyword", "Radhakrishnan Government Medical College", watchlist_buyer_key="gmc-hamirpur"),
+    RegionalQuery("buyer-slbsgmch-nerchowk", "buyer-keyword", "Nerchowk", watchlist_buyer_key="slbsgmch-nerchowk"),
+    RegionalQuery("buyer-gmsh-sector16", "buyer-keyword", "Multi Specialty Hospital Sector 16", watchlist_buyer_key="gmsh-16"),
+    # Appended Wave 3 expanded critical-care / ICU / OT / neonatal / diagnostic equipment keywords (strictly append-only).
+    RegionalQuery("kw-hfnc", "equipment-keyword", "HFNC"),
+    RegionalQuery("kw-bipap", "equipment-keyword", "BiPAP"),
+    RegionalQuery("kw-cpap", "equipment-keyword", "CPAP"),
+    RegionalQuery("kw-multipara-patient-monitor", "equipment-keyword", "multipara patient monitor"),
+    RegionalQuery("kw-central-monitoring-system", "equipment-keyword", "central monitoring system"),
+    RegionalQuery("kw-icu-bed", "equipment-keyword", "ICU bed"),
+    RegionalQuery("kw-anaesthesia-workstation", "equipment-keyword", "anaesthesia workstation"),
+    RegionalQuery("kw-abg-analyzer", "equipment-keyword", "ABG analyzer"),
+    RegionalQuery("kw-neonatal-incubator", "equipment-keyword", "neonatal incubator"),
+    RegionalQuery("kw-radiant-warmer", "equipment-keyword", "radiant warmer"),
+    RegionalQuery("kw-phototherapy-unit", "equipment-keyword", "phototherapy unit"),
+    RegionalQuery("kw-ecg-machine", "equipment-keyword", "ECG machine"),
+    RegionalQuery("kw-ultrasound", "equipment-keyword", "ultrasound"),
+    RegionalQuery("kw-portable-xray", "equipment-keyword", "portable X-ray"),
+    RegionalQuery("kw-suction-apparatus", "equipment-keyword", "suction apparatus"),
+    RegionalQuery("kw-video-laryngoscope", "equipment-keyword", "video laryngoscope"),
+    RegionalQuery("kw-oxygen-concentrator", "equipment-keyword", "oxygen concentrator"),
+    RegionalQuery("kw-medical-gas-pipeline", "equipment-keyword", "medical gas pipeline"),
+    RegionalQuery("kw-autoclave", "equipment-keyword", "autoclave"),
+    RegionalQuery("kw-ot-table", "equipment-keyword", "OT table"),
+    RegionalQuery("kw-ot-light", "equipment-keyword", "OT light"),
+    RegionalQuery("kw-dialysis-machine", "equipment-keyword", "dialysis machine"),
+    RegionalQuery("kw-crash-cart", "equipment-keyword", "crash cart"),
+    # Appended Wave 3 (Agent 4) GeM buyer-keyword coverage for national & regional targets (strictly append-only).
+    RegionalQuery("buyer-cmss", "buyer-keyword", "Central Medical Services Society", watchlist_buyer_key="cmss"),
+    RegionalQuery("buyer-hscc", "buyer-keyword", "HSCC", watchlist_buyer_key="hscc"),
+    RegionalQuery("buyer-aiims-awantipora", "buyer-keyword", "AIIMS Awantipora", watchlist_buyer_key="aiims-awantipora"),
+    RegionalQuery("buyer-nhm-haryana", "buyer-keyword", "NHM Haryana", watchlist_buyer_key="nhm-haryana"),
+    RegionalQuery("buyer-amru-hp", "buyer-keyword", "Atal Medical", watchlist_buyer_key=""),
+    RegionalQuery("buyer-abvgmc-faridabad", "buyer-keyword", "ABVGMC Faridabad", watchlist_buyer_key=""),
+    RegionalQuery("buyer-pduhs-karnal", "buyer-keyword", "Deen Dayal Upadhyaya University of Health Sciences", watchlist_buyer_key="pduhs-karnal"),
+    RegionalQuery("buyer-gmc-udhampur", "buyer-keyword", "GMC Udhampur", watchlist_buyer_key="gmc-udhampur"),
+    RegionalQuery("buyer-gmc-handwara", "buyer-keyword", "GMC Handwara", watchlist_buyer_key="gmc-handwara"),
+    RegionalQuery("buyer-gmc-rudrapur", "buyer-keyword", "GMC Rudrapur", watchlist_buyer_key="gmc-rudrapur"),
+    RegionalQuery("buyer-gmc-haridwar", "buyer-keyword", "GMC Haridwar", watchlist_buyer_key="gmc-haridwar"),
+    RegionalQuery("buyer-gmc-pithoragarh", "buyer-keyword", "GMC Pithoragarh", watchlist_buyer_key="gmc-pithoragarh"),
+    RegionalQuery("buyer-niper-mohali", "buyer-keyword", "NIPER Mohali", watchlist_buyer_key=""),
 )
 REGIONAL_BY_KEY = {query.key: (index, query) for index, query in enumerate(REGIONAL_QUERIES, 1)}
 REGIONAL_WATCHLIST_KEYS: dict[str, str] = {
@@ -328,7 +408,7 @@ REGIONAL_WATCHLIST_KEYS: dict[str, str] = {
     "uttarakhand-health": "nhm-uttarakhand",
     **{query.key: query.watchlist_buyer_key for query in REGIONAL_QUERIES if query.watchlist_buyer_key},
 }
-KEYWORD_REGIONAL_FORMS: frozenset[str] = frozenset(("generic-boq", "buyer-keyword"))
+KEYWORD_REGIONAL_FORMS: frozenset[str] = frozenset(("generic-boq", "buyer-keyword", "equipment-keyword"))
 BID_NUMBER = re.compile(r"GEM/[0-9]{4}/[BR]/[0-9]{1,18}")
 LISTING_ALIASES = {
     "PATIENT_MONITORS": r"\bcentral (?:patient )?monitoring (?:systems?|stations?)\b",
@@ -381,7 +461,7 @@ def deep_query_discovery_layer(query_key: str) -> str:
 
 
 def regional_query_discovery_layer(query: RegionalQuery) -> str:
-    if query.form == "category":
+    if query.form in {"category", "equipment-keyword"}:
         return "category"
     if query.form in {"boq", "generic-boq"}:
         return "generic_boq"

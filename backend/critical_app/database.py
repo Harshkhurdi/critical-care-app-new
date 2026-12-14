@@ -31,9 +31,9 @@ def database_engine() -> Engine:
     return create_engine(
         database_url(),
         pool_pre_ping=True,
-        pool_size=4,
-        max_overflow=4,
-        pool_timeout=3,
+        pool_size=8,
+        max_overflow=12,
+        pool_timeout=10,
         connect_args={"connect_timeout": 3, "application_name": "criticalcare"},
         hide_parameters=True,
     )

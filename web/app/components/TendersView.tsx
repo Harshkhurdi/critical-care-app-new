@@ -15,7 +15,19 @@ import {
   safeSource,
 } from "../dashboard-ui";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
-import { ApiError, fetchPaginatedTenders, isAbortError } from "../lib/api";
+import {
+  ACTIVE_PIPELINE_STAGES,
+  ApiError,
+  PIPELINE_STAGE_OPTIONS,
+  fetchFullOverview,
+  fetchPaginatedTenders,
+  formatCompactInr,
+  formatInr,
+  isAbortError,
+  normalizeDisplayStage,
+  notifyPipelineUpdated,
+  updateTenderPipeline,
+} from "../lib/api";
 import {
   daysRemaining,
   deadlineDate,
@@ -29,7 +41,14 @@ import {
   tenderIsListingOnly,
   tenderStatus,
 } from "../lib/format";
-import type { Dimension, RegisterState, Tender } from "../lib/types";
+import type {
+  Dimension,
+  PipelineFilterStage,
+  PipelineStage,
+  RegisterState,
+  Tender,
+  TenderPipelineSummary,
+} from "../lib/types";
 import { ManualTenderImport } from "../tender-evidence";
 import {
   DispositionExplanation,
@@ -43,6 +62,7 @@ import {
   type TenderSelection,
 } from "../tender-visibility";
 import { TenderDetailDrawer } from "./TenderDetailDrawer";
+import type { SelectedTenderHint } from "../verification-jobs";
 
 const tableFields = [
   ["title", "Tender title"],
@@ -80,6 +100,7 @@ type TenderFilters = {
   institution: string;
   watchlist: string;
   status: string;
+  pipelineStage: PipelineFilterStage | "";
   deadlineFrom: string;
   deadlineTo: string;
 };
@@ -97,9 +118,20 @@ const defaultFilters: TenderFilters = {
   institution: "",
   watchlist: "",
   status: "",
+  pipelineStage: "",
   deadlineFrom: "",
   deadlineTo: "",
 };
+
+const PIPELINE_FILTER_OPTIONS: ReadonlyArray<{ value: PipelineFilterStage | ""; label: string }> = [
+  { value: "", label: "All Statuses" },
+  { value: "shortlisted", label: "Noted" },
+  { value: "submitted", label: "Quoted" },
+  { value: "won", label: "Won" },
+  { value: "lost", label: "Lost" },
+  { value: "active_pipeline", label: "Noted & Quoted" },
+  { value: "none", label: "Not set" },
+];
 
 const defaultSort: TenderSort = { key: "deadline", reverse: false };
 const excelRowLimit = 10_000;
@@ -373,6 +405,9 @@ export type TendersViewProps = {
   scanUnavailable: boolean;
   hasSourceIssues: boolean;
   reviewOnly?: boolean;
+  requestedTenderId?: string | null;
+  requestedTenderHint?: SelectedTenderHint | null;
+  onClearRequestedTender?: () => void;
   onChanged: () => void;
 };
 
@@ -388,6 +423,9 @@ export function TendersView({
   scanUnavailable,
   hasSourceIssues,
   reviewOnly = false,
+  requestedTenderId,
+  requestedTenderHint,
+  onClearRequestedTender,
   onChanged,
 }: TendersViewProps) {
   const [filters, setFilters] = useState(defaultFilters);
@@ -401,6 +439,9 @@ export function TendersView({
   const [viewMessage, setViewMessage] = useState("");
   const [excelLoading, setExcelLoading] = useState(false);
   const [exportError, setExportError] = useState("");
+  const [pipelineOverrides, setPipelineOverrides] = useState<Record<string, TenderPipelineSummary>>({});
+  const [shortlistingIds, setShortlistingIds] = useState<Record<string, boolean>>({});
+  const [pipelineActionError, setPipelineActionError] = useState("");
 
   // Server pagination state (/backend/tenders)
   const [serverMode, setServerMode] = useState<"unknown" | "enabled" | "fallback">("unknown");
@@ -451,6 +492,7 @@ export function TendersView({
     : filters.status || selection.bucket;
   const effectiveRegionParam = filters.region || (!reviewOnly ? selection.region : undefined) || undefined;
   const effectiveSourceParam = filters.source || undefined;
+  const effectivePipelineStageParam: PipelineFilterStage | undefined = filters.pipelineStage || undefined;
   const effectiveServerSort = mapSortToServer(sort.key);
   const effectiveServerOrder: "asc" | "desc" = sort.reverse ? "desc" : "asc";
 
@@ -473,6 +515,7 @@ export function TendersView({
         status: effectiveStatusParam,
         source: effectiveSourceParam,
         region: effectiveRegionParam,
+        pipeline_stage: effectivePipelineStageParam,
         sort: effectiveServerSort,
         order: effectiveServerOrder,
       },
@@ -485,6 +528,7 @@ export function TendersView({
         setServerTotal(response.total);
         setServerPages(response.pages);
         setServerError("");
+        setPipelineOverrides({});
       })
       .catch((error) => {
         if (controller.signal.aborted || isAbortError(error)) return;
@@ -516,6 +560,7 @@ export function TendersView({
     effectiveStatusParam,
     effectiveSourceParam,
     effectiveRegionParam,
+    effectivePipelineStageParam,
     effectiveServerSort,
     effectiveServerOrder,
     hasClientOnlyRefinements,
@@ -608,6 +653,15 @@ export function TendersView({
         ) {
           return false;
         }
+        if (filters.pipelineStage) {
+          const pipeline = (tender.key && pipelineOverrides[tender.key]) || tender.pipeline;
+          const stage: PipelineStage = pipeline?.pipeline_stage ?? "none";
+          if (filters.pipelineStage === "active_pipeline") {
+            if (!ACTIVE_PIPELINE_STAGES.has(stage)) return false;
+          } else if (stage !== filters.pipelineStage) {
+            return false;
+          }
+        }
         if (filters.deadlineFrom || filters.deadlineTo) {
           const date = deadlineDate(tender);
           if (
@@ -663,6 +717,7 @@ export function TendersView({
     reviewOnly,
     selection,
     filters,
+    pipelineOverrides,
     search,
     searchRanks,
     terms,
@@ -773,6 +828,70 @@ export function TendersView({
     onChanged();
   }
 
+  function effectivePipeline(tender: Tender): TenderPipelineSummary | null {
+    if (tender.key && pipelineOverrides[tender.key]) {
+      return pipelineOverrides[tender.key];
+    }
+    return tender.pipeline ?? null;
+  }
+
+  async function handleStatusChange(tender: Tender, nextStage: PipelineStage) {
+    const tenderKey = tender.key;
+    if (!tenderKey || shortlistingIds[tenderKey]) return;
+    const current = effectivePipeline(tender);
+    const previousOverride = pipelineOverrides[tenderKey];
+    const optimistic: TenderPipelineSummary = {
+      pipeline_stage: nextStage,
+      emd_amount_inr: current?.emd_amount_inr ?? null,
+      emd_exempt: Boolean(current?.emd_exempt),
+      pre_bid_meeting_at: current?.pre_bid_meeting_at ?? null,
+      assigned_owner: current?.assigned_owner ?? null,
+      estimated_value_inr: current?.estimated_value_inr ?? null,
+      quoted_value_inr: current?.quoted_value_inr ?? null,
+      checklist_done: current?.checklist_done ?? 0,
+      checklist_total: current?.checklist_total ?? 5,
+    };
+
+    setPipelineActionError("");
+    setShortlistingIds((prev) => ({ ...prev, [tenderKey]: true }));
+    setPipelineOverrides((prev) => ({ ...prev, [tenderKey]: optimistic }));
+
+    try {
+      const updated = await updateTenderPipeline(tenderKey, { pipeline_stage: nextStage });
+      const checklistDone = Object.values(updated.checklist_json ?? {}).filter(Boolean).length;
+      const synced: TenderPipelineSummary = {
+        pipeline_stage: updated.pipeline_stage,
+        emd_amount_inr: updated.emd_amount_inr,
+        emd_exempt: updated.emd_exempt,
+        pre_bid_meeting_at: updated.pre_bid_meeting_at,
+        assigned_owner: updated.assigned_owner,
+        estimated_value_inr: updated.estimated_value_inr,
+        quoted_value_inr: updated.quoted_value_inr,
+        checklist_done: checklistDone,
+        checklist_total: 5,
+      };
+      setPipelineOverrides((prev) => ({ ...prev, [tenderKey]: synced }));
+      notifyPipelineUpdated();
+      onChanged();
+    } catch (error) {
+      setPipelineOverrides((prev) => {
+        const next = { ...prev };
+        if (previousOverride) next[tenderKey] = previousOverride;
+        else delete next[tenderKey];
+        return next;
+      });
+      setPipelineActionError(
+        error instanceof Error ? error.message : "Could not update bid status.",
+      );
+    } finally {
+      setShortlistingIds((prev) => {
+        const next = { ...prev };
+        delete next[tenderKey];
+        return next;
+      });
+    }
+  }
+
   const effectiveRegisterState: RegisterState =
     state === "unavailable" || state === "stale"
       ? state
@@ -783,6 +902,76 @@ export function TendersView({
           : state;
 
   const allKnownTenders = useServerDirect ? serverItems : fallbackTenders;
+
+  useEffect(() => {
+    if (!requestedTenderId) return;
+    const match =
+      allKnownTenders.find((t) => t.key === requestedTenderId) ??
+      fallbackTenders.find((t) => t.key === requestedTenderId) ??
+      (requestedTenderHint?.bidNumber
+        ? allKnownTenders.find((t) => t.id === requestedTenderHint.bidNumber)
+        : undefined);
+    if (match) {
+      setSelected(match);
+      onClearRequestedTender?.();
+      return;
+    }
+
+    const controller = new AbortController();
+    async function resolveTender() {
+      try {
+        if (requestedTenderHint?.bidNumber) {
+          const res = await fetchPaginatedTenders(
+            { page: 1, page_size: 20, q: requestedTenderHint.bidNumber, status: "discovered" },
+            controller.signal,
+          );
+          const found =
+            res.items.find((item) => item.key === requestedTenderId) ??
+            res.items.find((item) => item.id === requestedTenderHint.bidNumber);
+          if (found && !controller.signal.aborted) {
+            setSelected(found);
+            onClearRequestedTender?.();
+            return;
+          }
+        }
+      } catch {
+        // Fall through to full overview lookup or synthetic drawer shell
+      }
+      try {
+        const full = await fetchFullOverview(controller.signal);
+        const found = full.tenders?.find((item) => item.key === requestedTenderId);
+        if (found && !controller.signal.aborted) {
+          setSelected(found);
+          onClearRequestedTender?.();
+          return;
+        }
+      } catch {
+        // Fall through to synthetic drawer shell
+      }
+      if (!controller.signal.aborted) {
+        setSelected({
+          key: requestedTenderId ?? undefined,
+          id: requestedTenderHint?.bidNumber ?? requestedTenderId ?? "Unknown",
+          title: requestedTenderHint?.title ?? "Untitled tender",
+          source: requestedTenderHint?.sourceName ?? "Official portal",
+          published: null,
+          deadline: requestedTenderHint?.closingDate ?? null,
+          url: requestedTenderHint?.officialUrl ?? null,
+          region: null,
+          category: null,
+          status: "review",
+          buckets: ["discovered"],
+          verification_reasons: [],
+          equipment_verification: "pending",
+          geography_verification: "pending",
+          deadline_verification: "pending",
+        });
+        onClearRequestedTender?.();
+      }
+    }
+    void resolveTender();
+    return () => controller.abort();
+  }, [requestedTenderId, requestedTenderHint, allKnownTenders, fallbackTenders, onClearRequestedTender]);
 
   return (
     <Panel
@@ -844,6 +1033,22 @@ export function TendersView({
               onChange={(event) => updateFilters({ exactReference: event.target.checked })}
             />
             Exact reference
+          </label>
+          <label className="table-inline-select">
+            <span>Pipeline</span>
+            <select
+              aria-label="Filter by bid pipeline stage"
+              value={filters.pipelineStage}
+              onChange={(event) =>
+                updateFilters({ pipelineStage: event.target.value as PipelineFilterStage | "" })
+              }
+            >
+              {PIPELINE_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value || "all"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </label>
           <button type="button" className="button" onClick={clearFilters}>
             Clear filters
@@ -1014,6 +1219,11 @@ export function TendersView({
             {exportError}
           </p>
         ) : null}
+        {pipelineActionError ? (
+          <p className="tender-table-message" role="alert">
+            {pipelineActionError}
+          </p>
+        ) : null}
         {excelBlocked && exportRows.length > 0 ? (
           <p className="tender-table-message">
             {hasAllKeys
@@ -1044,6 +1254,9 @@ export function TendersView({
               <table>
                 <thead>
                   <tr>
+                    <th scope="col" style={{ inlineSize: "120px" }}>
+                      Bid status
+                    </th>
                     {tableFields.map(([key, label]) => (
                       <th
                         key={key}
@@ -1075,8 +1288,34 @@ export function TendersView({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleRows.map((tender) => (
+                  {visibleRows.map((tender) => {
+                    const pipeline = effectivePipeline(tender);
+                    const stage: PipelineStage = normalizeDisplayStage(pipeline?.pipeline_stage);
+                    const isBusy = Boolean(tender.key && shortlistingIds[tender.key]);
+                    return (
                     <tr key={tender.key ?? `${tender.source}:${tender.id}`}>
+                      <td>
+                        {tender.key ? (
+                          <select
+                            className="bid-status-select"
+                            data-status={stage}
+                            aria-label={`Bid status for ${tender.id}`}
+                            value={stage}
+                            disabled={isBusy}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={(event) => {
+                              event.stopPropagation();
+                              void handleStatusChange(tender, event.target.value as PipelineStage);
+                            }}
+                          >
+                            {PIPELINE_STAGE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.value === "none" ? "—" : opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
+                      </td>
                       <td>
                         <button
                           className="table-title"
@@ -1085,6 +1324,23 @@ export function TendersView({
                         >
                           {tender.title}
                         </button>
+                        {pipeline?.emd_exempt || pipeline?.emd_amount_inr != null ? (
+                          <div
+                            className="pipeline-card-pills"
+                            style={{ marginBlockStart: 5, gap: 5 }}
+                          >
+                            {pipeline?.emd_exempt ? (
+                              <span className="pipeline-progress-pill">EMD Exempt</span>
+                            ) : pipeline?.emd_amount_inr != null ? (
+                              <span
+                                className="pipeline-progress-pill"
+                                title={`EMD ${formatInr(pipeline.emd_amount_inr)}`}
+                              >
+                                EMD {formatCompactInr(pipeline.emd_amount_inr)}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {tender.synthesized_title ? (
                           <small className="tender-context">Generated listing label</small>
                         ) : null}
@@ -1160,7 +1416,8 @@ export function TendersView({
                         {tender.checked ? formattedDate(tender.checked) : "Pending official check"}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -5,6 +5,7 @@ import type { NavViewKey, RouteState } from "../lib/types";
 const validViews = new Set<NavViewKey>([
   "overview",
   "tenders",
+  "pipeline",
   "rate-contracts",
   "scan-monitor",
   "review-queue",

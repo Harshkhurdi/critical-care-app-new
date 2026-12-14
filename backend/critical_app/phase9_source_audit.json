@@ -272,11 +272,10 @@
     "detail": "Re-verified live 6 Dec 2026 (04:10:28–04:13 IST): health.uk.gov.in/website-policies/ explicitly requires prior email permission for reproduction and /notice-category/tenders/ had 0 table rows. Uttarakhand eTenders GePNIC 2X (04:08 IST) confirms MHFW DG Medical Health among 371 active orgs (org search CAPTCHA-gated); GeM independently yielded verified active Dehradun DG Health bid GEM/2026/B/8346503 (26 multiparameter monitors, closes 18 Dec 2026)."
   },
   "uttarakhand-medical-education": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
-    "classification": "shared_publication",
-    "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Re-verified live 6 Dec 2026 (04:10:26–04:13 IST): medicaleducation.uk.gov.in/website-policies/ explicitly requires prior email permission for reproduction. Uttarakhand eTenders GePNIC 2X (04:08 IST) confirms Director Medical Education and all constituent GMCs (Doon, Haldwani, Rudrapur, Haridwar, Pithoragarh, Almora, Srinagar Garhwal) among 371 active orgs (org search CAPTCHA-gated)."
+    "url": "https://medicaleducation.uk.gov.in/notice-category/tenders/",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked 14 Dec 2026: medicaleducation.uk.gov.in S3WaaS active and archived tender tables wired in ADAPTERS with bucket-pinned PDF downloads (auto_documents=True); Uttarakhand eTenders and GeM separately publish bids."
   },
   "gmc-doon": {
     "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
@@ -293,24 +292,23 @@
     "detail": "Checked live 6 Dec 2026 (04:10:14 IST): gmchld.org failed DNS resolution (gaierror), and medicaleducation.uk.gov.in requires reproduction permission. Uttarakhand eTenders GePNIC 2X (04:08 IST) confirmed active live GMC Haldwani publishing (GMCHLD/EPro/Hospital Canteen/26-27/415) and active org entry (org search CAPTCHA-gated)."
   },
   "gmc-srinagar-garhwal": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
-    "classification": "shared_publication",
-    "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Checked live 6 Dec 2026 (04:10:24 IST): vcsggmc.org failed DNS resolution (gaierror); official vcsgsrinagar.org/page/tendor hosts 0 tender PDFs and explicitly directs bidders to www.uktenders.gov.in. Confirmed in Uttarakhand eTenders GePNIC 2X active org list (VCSG Srinagar Garhwal; org search CAPTCHA-gated)."
+    "url": "https://vcsgsrinagar.org/",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked 14 Dec 2026: vcsgsrinagar.org/ Recent Updates notice board wired in ADAPTERS with first-party /p-contents/uploads/ PDFs (auto_documents=True); Uttarakhand eTenders and GeM separately publish major equipment bids."
   },
   "gmc-almora": {
-    "url": "https://uktenders.gov.in/nicgep/app?page=FrontEndTendersByOrganisation&service=page",
-    "classification": "shared_publication",
-    "shared_with": "uttarakhand-etenders",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:29 IST): ssjgimsralmora.org/tenders.html still lists only administrative PDFs and 1 medical-books EOI (0 equipment tenders). Confirmed in Uttarakhand eTenders GePNIC 2X active org list (SSJ Almora; org search CAPTCHA-gated)."
+    "url": "https://ssjgimsralmora.org/tenders.html",
+    "classification": "automated_partial",
+    "checked_date": "2026-12-14",
+    "detail": "Unlocked 14 Dec 2026: ssjgimsralmora.org/tenders.html wired in ADAPTERS with first-party /assets/admin/uploads/ PDFs (auto_documents=True); Uttarakhand eTenders and GeM separately publish bids."
   },
   "hnbumu": {
-    "url": "https://hnbumu.ac.in/tenders.html",
-    "classification": "manual_only",
-    "checked_date": "2026-12-06",
-    "detail": "Re-checked live 6 Dec 2026 (04:10:29 IST): hnbumu.ac.in/tenders.html still lists only university Act, council minutes, and newsletters (0 procurement notices). Confirmed in Uttarakhand eTenders GePNIC 2X active org list; search manually in uktenders.gov.in and GeM."
+    "url": "https://uktenders.gov.in/nicgep/app",
+    "classification": "shared_publication",
+    "shared_with": "uttarakhand-etenders",
+    "checked_date": "2026-12-14",
+    "detail": "Re-checked live 14 Dec 2026: hnbumu.ac.in/tenders.html displays 'No New Tender'. Actively monitored via Uttarakhand eTenders (HNBUMU) and GeM buyer queries."
   },
   "defence-eproc": {
     "url": "https://defproc.gov.in/nicgep/app",

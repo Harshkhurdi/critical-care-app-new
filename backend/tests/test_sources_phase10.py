@@ -213,8 +213,8 @@ def test_gem_phase10_appended_categories_preserve_existing_checkpoints():
 def test_source_requirements_distinguishes_82_requirements_from_23_adapters_and_strict_audit(test_schema):
     migrate()
     total_requirements = sum(len(entries) for entries in REQUIRED.values())
-    assert total_requirements == 87
-    assert len(ADAPTERS) == 46
+    assert total_requirements == 93
+    assert len(ADAPTERS) == 55
     assert "aiims-jammu" in ADAPTERS
 
     audits = source_audits()
@@ -249,7 +249,7 @@ def test_source_requirements_distinguishes_82_requirements_from_23_adapters_and_
         matrix = read_source_requirements(conn)
 
     rows = {row["key"]: row for row in matrix["rows"]}
-    assert len(rows) == 87
+    assert len(rows) == 93
     assert all(row["classification"] in CLASSIFICATIONS for row in rows.values())
     assert rows["gem"]["classification"] == "automated_partial"
     assert rows["hll"]["classification"] == "automated_partial"

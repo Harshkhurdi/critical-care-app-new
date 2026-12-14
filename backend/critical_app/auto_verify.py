@@ -4,6 +4,7 @@ from collections import defaultdict
 from hashlib import sha256
 import json
 import logging
+import random
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -43,6 +44,17 @@ log = logging.getLogger(__name__)
 
 QUEUE_CONTROL_CACHE_KEY = "__control__:verification_queue"
 ANTI_STARVATION_PROMOTION_HOURS = 6
+SCAN_CONTENTION_YIELD_SECONDS = 15
+TRANSIENT_BACKOFF_BASE_SECONDS = 15
+TRANSIENT_BACKOFF_MAX_SECONDS = 300
+TRANSIENT_BACKOFF_JITTER_MAX_SECONDS = 5.0
+TRANSIENT_BACKOFF_CODES = frozenset({
+    "TIMEOUT", "NETWORK_TIMEOUT", "RATE_LIMITED", "NETWORK_ERROR",
+    "CONNECTION_ERROR", "DNS_FAILURE", "SOURCE_UNAVAILABLE", "HTTP_ERROR",
+})
+TRANSIENT_TIMEOUT_RESET_CODES = tuple(sorted(
+    (set(RECOVERY_TRANSIENT) | {"HTTP_ERROR", "UNEXPECTED_RESPONSE"}) - {"RATE_LIMITED"}
+))
 PRIORITY_LABELS = {1: "urgent", 2: "potential_commercial", 3: "unresolved", 4: "historical"}
 FULL_CHECK_ACTIONS = {
     "verify", "verify_eligible", "verify_all_eligible", "verify_target_candidates",
@@ -146,6 +158,97 @@ def starvation_promoted_sql(action_expr: str = "j.action", created_expr: str = "
 
 def effective_priority_tier_sql(action_expr: str = "j.action", created_expr: str = "j.created_at") -> str:
     return f"CASE WHEN {starvation_promoted_sql(action_expr, created_expr)} THEN 1 ELSE {priority_tier_sql(action_expr)} END"
+
+
+def compute_transient_backoff(
+    consecutive_failures: int,
+    *,
+    error_code: str | None = None,
+    retry_after_seconds: int | float | None = None,
+    jitter_fn=None,
+) -> float:
+    """Compute exponential backoff with bounded jitter for transient host failures.
+
+    Scales 15s -> 30s -> 60s -> 120s -> 240s -> capped at 300s (plus 0..5s bounded jitter).
+    RATE_LIMITED starts at 30s and always honors Retry-After as a strict floor.
+    """
+    step = max(0, int(consecutive_failures) - 1)
+    base = TRANSIENT_BACKOFF_BASE_SECONDS * (2 ** min(step, 5))
+    if error_code == "RATE_LIMITED":
+        base = max(base, 30 * (2 ** min(step, 4)))
+    capped = min(TRANSIENT_BACKOFF_MAX_SECONDS, base)
+    sampler = jitter_fn or random.uniform
+    jitter = max(
+        0.0,
+        min(TRANSIENT_BACKOFF_JITTER_MAX_SECONDS, float(sampler(0.0, TRANSIENT_BACKOFF_JITTER_MAX_SECONDS))),
+    )
+    computed = capped + jitter
+    if retry_after_seconds is not None and retry_after_seconds > 0:
+        return max(computed, float(retry_after_seconds))
+    return computed
+
+
+def active_scan_hosts(conn) -> set[str]:
+    """Return portal hosts with pending or running pages in an active (queued/running) scan."""
+    rows = conn.execute(text("""
+        SELECT DISTINCT p.host
+        FROM scan_pages p
+        JOIN scans s ON s.id = p.scan_id
+        WHERE s.status IN ('queued', 'running')
+          AND p.status IN ('pending', 'running')
+          AND p.host IS NOT NULL
+    """)).scalars().all()
+    return set(rows)
+
+
+def _consecutive_host_transient_failures(conn, host: str) -> int:
+    """Count consecutive recent transient verification failures on a host within the last 30 minutes."""
+    if not host:
+        return 0
+    rows = conn.execute(text("""
+        SELECT state, code
+        FROM verification_steps
+        WHERE split_part(url, '/', 3) = :host
+          AND finished_at IS NOT NULL
+          AND finished_at >= clock_timestamp() - interval '30 minutes'
+        ORDER BY finished_at DESC, id DESC
+        LIMIT 8
+    """), {"host": host}).mappings().all()
+    count = 0
+    for row in rows:
+        if row["state"] in {"failed", "blocked", "partial"} and row["code"] in TRANSIENT_BACKOFF_CODES:
+            count += 1
+        else:
+            break
+    return count
+
+
+def _clear_expired_transient_host_blocks(conn) -> None:
+    """Clear stale transient timeout blocks/cooldowns on idle non-scanning hosts without touching policy blocks."""
+    busy = sorted(active_scan_hosts(conn))
+    conn.execute(
+        text("UPDATE scan_hosts SET block_code = NULL WHERE block_code = ANY(:transient)"),
+        {"transient": list(TRANSIENT_ERROR_CODES)},
+    )
+    conn.execute(text("""
+        UPDATE scan_hosts h
+        SET next_allowed = NULL
+        WHERE h.block_code IS NULL
+          AND h.next_allowed IS NOT NULL
+          AND (h.lease_until IS NULL OR h.lease_until <= clock_timestamp())
+          AND NOT (h.host = ANY(:busy_hosts))
+          AND (
+              h.next_allowed <= clock_timestamp()
+              OR (
+                  SELECT s.code
+                  FROM verification_steps s
+                  WHERE split_part(s.url, '/', 3) = h.host
+                    AND s.finished_at IS NOT NULL
+                  ORDER BY s.finished_at DESC, s.id DESC
+                  LIMIT 1
+              ) = ANY(:timeout_codes)
+          )
+    """), {"busy_hosts": busy, "timeout_codes": list(TRANSIENT_TIMEOUT_RESET_CODES)})
 
 
 def is_verification_paused(conn) -> bool:
@@ -432,6 +535,7 @@ def enqueue(request: VerificationRequest):
 
         queue_paused = is_verification_paused(conn)
         if action in {"retry_failures", "resume_incomplete"}:
+            _clear_expired_transient_host_blocks(conn)
             groups = defaultdict(list)
             for step in eligible_stages(
                 conn, request.tender_id, bulk_hold_codes=BULK_STAGE_HOLD_CODES,
@@ -440,13 +544,19 @@ def enqueue(request: VerificationRequest):
                 groups[step["tender_id"]].append(step)
             queued = 0
             for tender, steps in groups.items():
-                job_id = conn.scalar(text("""INSERT INTO verification_jobs(tender_id,action,initialized,reason,error_code)
-                    VALUES(:tender,:action,true,:reason,:code)
-                    ON CONFLICT DO NOTHING RETURNING id"""), {
-                        "tender": tender, "action": action,
-                        "reason": "Verification paused by operator." if queue_paused else "Waiting to retry the remaining eligible stages.",
-                        "code": "PAUSED" if queue_paused else None,
-                    })
+                job_id = conn.scalar(text("""
+                    INSERT INTO verification_jobs(tender_id,action,initialized,reason,error_code)
+                    SELECT :tender,:action,true,:reason,:code
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM verification_jobs live
+                        WHERE live.tender_id=:tender AND live.state IN ('queued','running')
+                    )
+                    ON CONFLICT DO NOTHING RETURNING id
+                """), {
+                    "tender": tender, "action": action,
+                    "reason": "Verification paused by operator." if queue_paused else "Waiting to retry the remaining eligible stages.",
+                    "code": "PAUSED" if queue_paused else None,
+                })
                 if not job_id:
                     continue
                 for step in steps:
@@ -591,6 +701,7 @@ def verification_gaps():
 
 JOB_STAGE_LIMIT = 32
 STAGE_PRIORITY = "CASE WHEN kind='document' THEN 0 WHEN kind IN ('bilaspur_listing','rishikesh_listing','hll_listing') THEN 1 WHEN kind='related' THEN 2 ELSE 3 END"
+STAGE_PRIORITY_VS = "CASE WHEN vs.kind='document' THEN 0 WHEN vs.kind IN ('bilaspur_listing','rishikesh_listing','hll_listing') THEN 1 WHEN vs.kind='related' THEN 2 ELSE 3 END"
 GEM_DEADLINE_CONFLICT = "GeM's current listing timestamp and official document deadline differ."
 MIRROR_DEADLINE_CONFLICT = "An official listing date still disagrees after checking the linked amendments."
 INDEPENDENT_STATUS = {"gte_status": GTE_LISTING, "ra_status": gem.LISTING, "gem_cancellation": gem.LISTING}
@@ -689,6 +800,12 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
         result = conn.execute(text(f"""
             WITH recent_jobs AS (
                 SELECT j.id,j.tender_id,j.action,j.state,j.reason,j.error_code,j.created_at,j.started_at,j.finished_at,j.not_before,
+                    coalesce(nullif(t.verified_reference, ''), nullif(t.official_id, '')) AS bid_number,
+                    t.title AS tender_title,
+                    t.source_key AS source_key,
+                    coalesce(src.name, t.source_key) AS source_name,
+                    t.deadline AS closing_date,
+                    t.url AS official_url,
                     coalesce(j.lease_until > transaction_timestamp(),false) AS active_lease,
                     {priority_tier_sql("j.action")} AS priority_tier,
                     (j.state='queued' AND coalesce(j.error_code,'')<>'PAUSED' AND {starvation_promoted_sql("j.action", "j.created_at")}) AS starvation_promoted,
@@ -700,7 +817,9 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
                         OR {OUTSIDE_TARGET_SQL}
                         OR {NON_QUALIFYING_BOQ_SQL}
                     ) AS final_tender_state
-                FROM verification_jobs j JOIN tenders t ON t.id=j.tender_id
+                FROM verification_jobs j
+                JOIN tenders t ON t.id=j.tender_id
+                LEFT JOIN sources src ON src.key=t.source_key
                 WHERE (CAST(:id AS uuid) IS NULL OR j.tender_id=:id)
                 ORDER BY j.id DESC LIMIT :limit
             )
@@ -733,44 +852,56 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
             text(RECONCILIATION_CANDIDATES_SQL + "SELECT count(*) FROM candidates"),
             reconciliation_parameters(tender_id),
         )
+        # Mutually exclusive tender-level backlog buckets (precedence:
+        # buyer_clarification > human_review > externally_blocked) so one unresolved
+        # tender is never double-counted across operator-attention summary counters.
         backlog_stats = conn.execute(text(f"""
             WITH latest_job AS (
                 SELECT DISTINCT ON (tender_id) tender_id, state, error_code, reason
                 FROM verification_jobs
                 WHERE action <> 'reprocess_saved'
                 ORDER BY tender_id, id DESC
+            ), classified_backlog AS (
+                SELECT
+                    t.id,
+                    CASE
+                        WHEN t.review_state = 'excluded'
+                          OR EXISTS(SELECT FROM active_tenders a WHERE a.id = t.id)
+                          OR t.procurement_status IN ('closed','cancelled','withdrawn')
+                          OR {OUTSIDE_TARGET_SQL}
+                          OR {NON_QUALIFYING_BOQ_SQL}
+                        THEN NULL
+                        WHEN lj.error_code = ANY(:buyer_codes)
+                          OR EXISTS(
+                              SELECT FROM verification_evidence e
+                              WHERE e.tender_id = t.id AND e.field = 'gem_corrigendum_pending'
+                          )
+                        THEN 'buyer_clarification'
+                        WHEN t.auto_verification_conflict
+                          OR EXISTS(
+                              SELECT FROM pending_tender_legal_review p
+                              WHERE p.tender_id = t.id AND p.kind = 'amendment'
+                          )
+                          OR lj.error_code = ANY(:human_codes)
+                        THEN 'human_review'
+                        WHEN EXISTS(SELECT FROM sources s WHERE s.key = t.source_key AND s.status = 'disabled')
+                          OR lj.error_code = ANY(:external_codes)
+                          OR EXISTS(
+                              SELECT FROM scan_hosts h
+                              WHERE h.host = split_part(t.url,'/',3) AND h.block_code IS NOT NULL
+                          )
+                        THEN 'externally_blocked'
+                        ELSE NULL
+                    END AS backlog_bucket
+                FROM tenders t
+                LEFT JOIN latest_job lj ON lj.tender_id = t.id
+                WHERE (CAST(:id AS uuid) IS NULL OR t.id = :id)
             )
             SELECT
-                count(*) FILTER (WHERE
-                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
-                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
-                    AND NOT {OUTSIDE_TARGET_SQL} AND NOT {NON_QUALIFYING_BOQ_SQL}
-                    AND (
-                        EXISTS(SELECT FROM sources s WHERE s.key=t.source_key AND s.status='disabled')
-                        OR lj.error_code = ANY(:external_codes)
-                        OR EXISTS(SELECT FROM scan_hosts h WHERE h.host=split_part(t.url,'/',3) AND h.block_code IS NOT NULL)
-                    )
-                ) AS externally_blocked,
-                count(*) FILTER (WHERE
-                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
-                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
-                    AND (
-                        lj.error_code = ANY(:buyer_codes)
-                        OR EXISTS(SELECT FROM verification_evidence e WHERE e.tender_id=t.id AND e.field='gem_corrigendum_pending')
-                    )
-                ) AS buyer_clarification,
-                count(*) FILTER (WHERE
-                    t.review_state<>'excluded' AND NOT EXISTS(SELECT FROM active_tenders a WHERE a.id=t.id)
-                    AND t.procurement_status NOT IN ('closed','cancelled','withdrawn')
-                    AND NOT {OUTSIDE_TARGET_SQL} AND NOT {NON_QUALIFYING_BOQ_SQL}
-                    AND (
-                        t.auto_verification_conflict
-                        OR EXISTS(SELECT FROM pending_tender_legal_review p WHERE p.tender_id=t.id AND p.kind='amendment')
-                        OR lj.error_code = ANY(:human_codes)
-                    )
-                ) AS human_review
-            FROM tenders t LEFT JOIN latest_job lj ON lj.tender_id=t.id
-            WHERE (CAST(:id AS uuid) IS NULL OR t.id=:id)
+                count(*) FILTER (WHERE backlog_bucket = 'externally_blocked') AS externally_blocked,
+                count(*) FILTER (WHERE backlog_bucket = 'buyer_clarification') AS buyer_clarification,
+                count(*) FILTER (WHERE backlog_bucket = 'human_review') AS human_review
+            FROM classified_backlog
         """), {
             "id": tender_id,
             "external_codes": list(WAITING_EXTERNAL_CODES),
@@ -785,6 +916,8 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
             active_lease = job.pop("active_lease")
             has_saved_original = job.pop("has_saved_original")
             final_tender_state = job.pop("final_tender_state")
+            closing_date = job.get("closing_date")
+            job["closing_date"] = closing_date.isoformat() if isinstance(closing_date, datetime) else closing_date
             priority_tier = int(job.get("priority_tier") or 3)
             stages = job.pop("stages")
             first_queued = True
@@ -829,7 +962,9 @@ def jobs(tender_id: UUID | None = None, limit: int = Query(default=50, ge=1, le=
             "counts": counts,
             "paused": queue_paused,
             "summary": summary,
+            "summary_scope": "backlog_tenders",
             "error_classifications": dict(classifications),
+            "error_classifications_scope": "recent_jobs",
         }
 
 
@@ -1114,10 +1249,41 @@ def claim():
         """), {"sources": list(AUTOMATIC_SOURCES)})
         # Anti-starvation aging: any queued job older than ANTI_STARVATION_PROMOTION_HOURS
         # is promoted ahead of fresh Tier 1/2 bursts and drained strictly oldest-first.
+        # Host-contention coordination: yield verification jobs targeting a portal host
+        # that currently has pending/running pages in an active scan (e.g. bidplus.gem.gov.in
+        # during a Comprehensive Scan) or an active pacing/backoff gate, while allowing
+        # non-contending hosts, local saved-document replays, and finalization to proceed.
+        busy_scan_hosts = sorted(active_scan_hosts(conn))
         aged_expr = f"j.created_at <= clock_timestamp() - interval '{ANTI_STARVATION_PROMOTION_HOURS} hours'"
-        job = conn.execute(text(f"""SELECT j.* FROM verification_jobs j JOIN tenders t ON t.id=j.tender_id WHERE
-            ((j.state='queued' AND j.not_before<=clock_timestamp() AND coalesce(j.error_code,'')<>'PAUSED') OR
-             (j.state='running' AND j.lease_until<=clock_timestamp()))
+        target_host_expr = """CASE
+            WHEN j.action = 'reprocess_saved' THEN NULL
+            WHEN j.initialized AND next_step.url IS NULL THEN NULL
+            ELSE coalesce(next_step.host, nullif(split_part(t.url, '/', 3), ''))
+        END"""
+        job = conn.execute(text(f"""
+            SELECT j.*
+            FROM verification_jobs j
+            JOIN tenders t ON t.id = j.tender_id
+            LEFT JOIN LATERAL (
+                SELECT vs.url, nullif(split_part(vs.url, '/', 3), '') AS host
+                FROM verification_steps vs
+                WHERE vs.job_id = j.id AND vs.state = 'queued'
+                ORDER BY {STAGE_PRIORITY_VS}, vs.id
+                LIMIT 1
+            ) next_step ON j.initialized
+            LEFT JOIN scan_hosts sh ON sh.host = ({target_host_expr})
+            WHERE ((j.state='queued' AND j.not_before<=clock_timestamp() AND coalesce(j.error_code,'')<>'PAUSED') OR
+                   (j.state='running' AND j.lease_until<=clock_timestamp()))
+              AND (({target_host_expr}) IS NULL OR NOT (({target_host_expr}) = ANY(:busy_scan_hosts)))
+              AND (
+                  ({target_host_expr}) IS NULL
+                  OR sh.host IS NULL
+                  OR sh.block_code IS NOT NULL
+                  OR (
+                      (sh.lease_until IS NULL OR sh.lease_until <= clock_timestamp())
+                      AND (sh.next_allowed IS NULL OR sh.next_allowed <= clock_timestamp())
+                  )
+              )
             ORDER BY
                 (j.started_at IS NULL),
                 CASE WHEN {aged_expr} THEN 0 ELSE 1 END,
@@ -1126,7 +1292,8 @@ def claim():
                 t.deadline ASC NULLS LAST,
                 j.not_before,
                 j.id
-            FOR UPDATE OF j SKIP LOCKED LIMIT 1""")).mappings().first()
+            FOR UPDATE OF j SKIP LOCKED LIMIT 1
+        """), {"busy_scan_hosts": busy_scan_hosts}).mappings().first()
         if not job:
             return None
         tender = lock_tender(conn,job["tender_id"])
@@ -1171,6 +1338,13 @@ def claim():
         token = uuid4()
         host = urlsplit(step["url"]).netloc
         if cache is None:
+            if host in busy_scan_hosts:
+                finish_job(
+                    conn, job, "queued",
+                    "Deferred while an active scan is querying this official portal.",
+                    delay=SCAN_CONTENTION_YIELD_SECONDS,
+                )
+                return {}
             conn.execute(text("INSERT INTO scan_hosts(host) VALUES(:host) ON CONFLICT DO NOTHING"),{"host":host})
             gate = conn.execute(text("""SELECT *,clock_timestamp() AS current_time FROM scan_hosts
                 WHERE host=:host FOR UPDATE"""),{"host":host}).mappings().one()
@@ -1184,7 +1358,7 @@ def claim():
                 min(gate["lease_until"],gate["current_time"]+timedelta(seconds=3)) if gate["lease_until"] else None)))
             if until>gate["current_time"]:
                 finish_job(conn,job,"queued","Waiting for the official portal request interval.",
-                           delay=max(1,(until-gate["current_time"]).total_seconds()))
+                           delay=max(2,(until-gate["current_time"]).total_seconds()))
                 return {}
             conn.execute(text("""UPDATE scan_hosts SET lease_token=:token,lease_until=clock_timestamp()+interval '120 seconds'
                 WHERE host=:host"""),{"host":host,"token":token})
@@ -1433,12 +1607,23 @@ def process_verification_task(task):
         owned=conn.scalar(text("""SELECT 1 FROM verification_jobs WHERE id=:id AND state='running'
             AND lease_token=:token AND lease_until>clock_timestamp() FOR UPDATE"""),{"id":job["id"],"token":task["token"]})
         blocked={"CAPTCHA_REQUIRED","ACCESS_DENIED","AUTH_REQUIRED","ROBOTS_DISALLOWED"}
+        host_delay = 0.0
         if not cache:
-            delay=2 if failure is None or failure.error_code == "LOW_DISK_SPACE" else max(15,failure.retry_after_seconds or 0)
+            if failure is None or failure.error_code == "LOW_DISK_SPACE":
+                host_delay = 2.0
+            elif failure.error_code in TRANSIENT_BACKOFF_CODES:
+                consecutive = _consecutive_host_transient_failures(conn, task["host"]) + 1
+                host_delay = compute_transient_backoff(
+                    consecutive,
+                    error_code=failure.error_code,
+                    retry_after_seconds=failure.retry_after_seconds,
+                )
+            else:
+                host_delay = float(max(15, failure.retry_after_seconds or 0))
             conn.execute(text("""UPDATE scan_hosts SET lease_token=NULL,lease_until=NULL,
                 next_allowed=greatest(next_allowed,clock_timestamp()+:delay),block_code=coalesce(block_code,:block)
                 WHERE host=:host AND lease_token=:token"""),{"host":task["host"],"token":task["token"],
-                    "delay":timedelta(seconds=delay),
+                    "delay":timedelta(seconds=host_delay),
                     "block":failure.error_code if failure and failure.error_code in blocked else None})
         if not owned:
             persistence["success"] = False
@@ -1500,7 +1685,15 @@ def process_verification_task(task):
                 clear_unconfirmed_open(conn, tender)
             finish_job(conn,job,"blocked",reason,code)
         elif conn.scalar(text("SELECT 1 FROM verification_steps WHERE job_id=:id AND state='queued' LIMIT 1"),{"id":job["id"]}):
-            finish_job(conn,job,"queued",reason,code)
+            next_host = conn.scalar(text("""
+                SELECT split_part(url, '/', 3) FROM verification_steps
+                WHERE job_id=:id AND state='queued' ORDER BY """ + STAGE_PRIORITY + ", id LIMIT 1"), {"id": job["id"]})
+            requeue_delay = (
+                host_delay
+                if failure is not None and failure.error_code in TRANSIENT_BACKOFF_CODES and next_host == task["host"]
+                else 0
+            )
+            finish_job(conn,job,"queued",reason,code,delay=requeue_delay)
         else:
             finish_checks(conn,job,lock_tender(conn,job["tender_id"]))
     return True

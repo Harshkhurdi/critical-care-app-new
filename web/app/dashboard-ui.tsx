@@ -64,6 +64,12 @@ export const statusTone: Record<string, Tone> = {
   cancelled: "bad",
   dead_disallowed: "bad",
   permission_required: "bad",
+  shortlisted: "info",
+  preparing_docs: "accent",
+  submitted: "warn",
+  won: "ok",
+  lost: "bad",
+  no_bid: "neutral",
 };
 
 export function count(value?: number | null) {

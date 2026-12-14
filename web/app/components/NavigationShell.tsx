@@ -3,6 +3,7 @@
 import {
   Activity,
   BadgeIndianRupee,
+  Briefcase,
   Building2,
   CircleCheck,
   CircleHelp,
@@ -30,20 +31,28 @@ import type { Health, NavLink, NavViewKey } from "../lib/types";
 export const navigation: NavLink[] = [
   { key: "overview", label: "Overview", icon: LayoutGrid, group: "Workspace" },
   { key: "tenders", label: "Tenders", icon: FileText, group: "Workspace" },
+  { key: "pipeline", label: "Bid Pipeline", icon: Briefcase, group: "Workspace" },
   { key: "rate-contracts", label: "Rate Contracts", icon: BadgeIndianRupee, group: "Workspace" },
-  { key: "scan-monitor", label: "Scan Monitor", icon: Radar, group: "Workspace" },
-  { key: "review-queue", label: "Review Queue", icon: ClipboardCheck, group: "Workspace" },
-  { key: "institutions", label: "Institutions", icon: Building2, group: "Intelligence" },
-  { key: "coverage", label: "Coverage & Recovery", icon: Layers3, group: "Intelligence" },
-  { key: "assistance", label: "Human Assistance", icon: CircleHelp, group: "Intelligence" },
-  { key: "activity", label: "Activity", icon: Activity, group: "Intelligence" },
-  { key: "insights", label: "Insights", icon: Gauge, group: "Intelligence" },
-  { key: "settings", label: "Settings", icon: Settings2, group: "Preferences" },
+  { key: "scan-monitor", label: "Scan Monitor", icon: Radar, group: "Operations" },
+  { key: "review-queue", label: "Review Queue", icon: ClipboardCheck, group: "Operations" },
+  { key: "assistance", label: "Human Assistance", icon: CircleHelp, group: "Operations" },
+  { key: "institutions", label: "Institutions", icon: Building2, group: "Directory & System" },
+  { key: "coverage", label: "Coverage & Recovery", icon: Layers3, group: "Directory & System" },
+  { key: "activity", label: "Activity", icon: Activity, group: "Directory & System" },
+  { key: "insights", label: "Insights", icon: Gauge, group: "Directory & System" },
+  { key: "settings", label: "Settings", icon: Settings2, group: "Directory & System" },
+];
+
+const navGroups: readonly NavLink["group"][] = [
+  "Workspace",
+  "Operations",
+  "Directory & System",
 ];
 
 export const viewSubtitles: Record<NavViewKey, string> = {
   overview: "Discovered and verified medical equipment procurement across six target regions.",
   tenders: "Find and inspect tender records stored in the local database.",
+  pipeline: "Track your Noted, Quoted, Won, and Lost tenders in one place.",
   "rate-contracts": "HMSCL approved rate contracts, vendor pricing, and validity windows.",
   "scan-monitor": "Run a scan and monitor saved listing checkpoints.",
   "review-queue": "Inspect records that require evidence or manual review.",
@@ -66,6 +75,7 @@ type NavigationShellProps = {
   openCaptchaCount: number;
   activeScanRunning: boolean;
   reviewCount?: number | null;
+  pipelineActiveCount?: number | null;
   mainRef: RefObject<HTMLElement | null>;
   onRefresh: () => void;
   onChangeTheme: (next: string) => void;
@@ -83,6 +93,7 @@ export function NavigationShell({
   openCaptchaCount,
   activeScanRunning,
   reviewCount,
+  pipelineActiveCount,
   mainRef,
   onRefresh,
   onChangeTheme,
@@ -119,11 +130,18 @@ export function NavigationShell({
         ? "warn"
         : "neutral";
 
+  const toggleTheme = () => {
+    onChangeTheme(
+      getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark",
+    );
+  };
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
+
       {mobile ? (
         <button
           type="button"
@@ -133,174 +151,196 @@ export function NavigationShell({
           onClick={() => setMobile(false)}
         />
       ) : null}
+
       <header className="top-header">
         <div className="top-bar-row">
           <div className="top-bar-inner">
             <a className="wordmark" href="#overview" onClick={() => setMobile(false)}>
-              <span className="mark">
-                <HeartPulse size={20} strokeWidth={1.85} aria-hidden />
+              <span className="mark mark-sm">
+                <HeartPulse size={18} strokeWidth={2} aria-hidden />
               </span>
-              <span className="wordmark-text">
+              <span className="wordmark-inline-text">
                 <strong>CriticalCare</strong>
+                <span className="wordmark-divider" aria-hidden="true" />
                 <small>Tender Intelligence</small>
               </span>
             </a>
+
             <div className="top-bar-utilities">
               <span className="local-pill">
-                <ShieldCheck size={14} strokeWidth={1.8} aria-hidden />
+                <ShieldCheck size={13} strokeWidth={1.85} aria-hidden />
                 Local · macOS
               </span>
               <Badge tone={readinessTone}>{status}</Badge>
               <button
                 type="button"
-                className="icon-button theme-button"
+                className="icon-button icon-button-sm theme-button"
                 aria-label="Toggle light and dark theme"
-                onClick={() =>
-                  onChangeTheme(
-                    getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark",
-                  )
-                }
+                onClick={toggleTheme}
               >
-                <Moon className="moon" size={17} aria-hidden />
-                <Sun className="sun" size={17} aria-hidden />
+                <Moon className="moon" size={15} aria-hidden />
+                <Sun className="sun" size={15} aria-hidden />
               </button>
               <button
                 type="button"
-                className="icon-button menu-button"
+                className="icon-button icon-button-sm menu-button"
                 aria-expanded={mobile}
                 aria-controls="workspace-navigation"
                 aria-label={mobile ? "Close navigation" : "Open navigation"}
                 onClick={() => setMobile(!mobile)}
               >
-                {mobile ? <X size={20} /> : <Menu size={20} />}
+                {mobile ? <X size={18} aria-hidden /> : <Menu size={18} aria-hidden />}
               </button>
             </div>
           </div>
         </div>
+
         <nav
           id="workspace-navigation"
           aria-label="Workspace navigation"
           className={`top-nav ${mobile ? "top-nav-open" : ""}`}
         >
           <div className="top-nav-inner">
-            {(["Workspace", "Intelligence", "Preferences"] as const).map((group) => (
+            {navGroups.map((group) => (
               <div className="top-nav-group" key={group}>
                 <p className="top-nav-group-label">{group}</p>
-                <div className="top-nav-links">
+                <ul className="top-nav-links">
                   {navigation
                     .filter((item) => item.group === group)
                     .map(({ key, label, icon: Icon }) => {
+                      const showPipelineBadge =
+                        key === "pipeline" &&
+                        typeof pipelineActiveCount === "number" &&
+                        pipelineActiveCount > 0;
                       const showCaptchaBadge = key === "assistance" && openCaptchaCount > 0;
                       const showScanLive = key === "scan-monitor" && activeScanRunning;
                       const showReviewBadge =
                         key === "review-queue" && typeof reviewCount === "number" && reviewCount > 0;
                       return (
-                        <a
-                          key={key}
-                          href={`#${key}`}
-                          aria-current={view === key ? "page" : undefined}
-                          onClick={() => setMobile(false)}
-                        >
-                          <Icon size={15} strokeWidth={1.75} aria-hidden />
-                          <span>{label}</span>
-                          {showScanLive ? (
-                            <span className="nav-badge nav-badge-live" aria-label="Active scan running">
-                              <span className="nav-badge-dot" aria-hidden="true" />
-                              Live
-                            </span>
-                          ) : null}
-                          {showCaptchaBadge ? (
-                            <span
-                              className="nav-badge nav-badge-warn"
-                              aria-label={`${openCaptchaCount} open CAPTCHA tasks`}
-                            >
-                              {openCaptchaCount}
-                            </span>
-                          ) : null}
-                          {showReviewBadge ? (
-                            <span className="nav-badge" aria-label={`${reviewCount} pending review`}>
-                              {reviewCount}
-                            </span>
-                          ) : null}
-                        </a>
+                        <li key={key}>
+                          <a
+                            href={`#${key}`}
+                            aria-current={view === key ? "page" : undefined}
+                            onClick={() => setMobile(false)}
+                          >
+                            <Icon size={14} strokeWidth={1.8} aria-hidden />
+                            <span className="top-nav-label">{label}</span>
+                            {showPipelineBadge ? (
+                              <span
+                                className="nav-badge nav-badge-teal"
+                                aria-label={`${pipelineActiveCount} tracked in bid pipeline`}
+                              >
+                                {pipelineActiveCount}
+                              </span>
+                            ) : null}
+                            {showScanLive ? (
+                              <span className="nav-badge nav-badge-live" aria-label="Active scan running">
+                                <span className="nav-badge-dot" aria-hidden="true" />
+                                Live
+                              </span>
+                            ) : null}
+                            {showCaptchaBadge ? (
+                              <span
+                                className="nav-badge nav-badge-warn"
+                                aria-label={`${openCaptchaCount} open CAPTCHA tasks`}
+                              >
+                                {openCaptchaCount}
+                              </span>
+                            ) : null}
+                            {showReviewBadge ? (
+                              <span className="nav-badge" aria-label={`${reviewCount} pending review`}>
+                                {reviewCount}
+                              </span>
+                            ) : null}
+                          </a>
+                        </li>
                       );
                     })}
-                </div>
+                </ul>
               </div>
             ))}
           </div>
         </nav>
       </header>
 
-      <main className="workspace-content" id="main-content" tabIndex={-1} ref={mainRef}>
-        <div className="page-heading">
-          <div>
-            <h1>{current.label}</h1>
-            <p>{viewSubtitles[view]}</p>
-          </div>
-          <div className="page-actions">
-            {lastChecked ? (
-              <span className="last-checked">
-                Checked {timeFormat.format(new Date(lastChecked))} IST
-              </span>
-            ) : null}
-            <button
-              type="button"
-              className="button refresh-button"
-              disabled={loading}
-              onClick={onRefresh}
-            >
-              <RefreshCw size={16} className={loading ? "spinning" : ""} aria-hidden />
-              {loading ? "Checking…" : "Refresh"}
-            </button>
-          </div>
-        </div>
-
-        {healthError || overviewError || health?.status === "degraded" ? (
-          <div className="readiness-alert" role="status">
-            <span className="alert-icon">
-              <TriangleAlert size={20} strokeWidth={1.7} aria-hidden />
-            </span>
-            <div>
-              <strong>
-                {healthError
-                  ? "Local backend is unreachable"
-                  : overviewError
-                    ? "Tender data could not be refreshed"
-                    : "Some local services need attention"}
-              </strong>
-              <p>
-                {healthError
-                  ? "Run start.command from the project folder, then refresh this page."
-                  : overviewError
-                    ? "Check the local API and database readiness, then refresh."
-                    : health?.checks.find((check) => ["failed", "warning", "waiting"].includes(check.status))
-                        ?.detail ?? "Open Settings to inspect local service checks."}
-                {(healthError || overviewError) && hasOverview
-                  ? " Counts are from the last available response."
-                  : ""}
-              </p>
+      <div className="workspace-main">
+        <main className="workspace-content" id="main-content" tabIndex={-1} ref={mainRef}>
+          <div className="page-heading">
+            <div className="page-heading-text">
+              <h1>{current.label}</h1>
+              <p>{viewSubtitles[view]}</p>
             </div>
-            <div className="inline-banner-actions">
-              <button type="button" className="button button-sm" disabled={loading} onClick={onRefresh}>
-                <RefreshCw size={14} aria-hidden />
-                Retry
+            <div className="page-actions">
+              {lastChecked ? (
+                <span className="last-checked">
+                  Checked {timeFormat.format(new Date(lastChecked))} IST
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="button refresh-button"
+                disabled={loading}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={15} className={loading ? "spinning" : ""} aria-hidden />
+                {loading ? "Checking…" : "Refresh"}
               </button>
-              {view !== "settings" ? <TextLink to="settings">Check readiness</TextLink> : null}
             </div>
           </div>
-        ) : null}
 
-        <div className="page-content" id={view}>
-          {children}
-        </div>
-        <footer className="page-footer">
-          <span>
-            <CircleCheck size={15} strokeWidth={1.7} aria-hidden /> Official-source data when verified
-          </span>
-          <TextLink to="coverage">Coverage and recovery</TextLink>
-        </footer>
-      </main>
+          {healthError || overviewError || health?.status === "degraded" ? (
+            <div className="readiness-alert" role="status">
+              <span className="alert-icon">
+                <TriangleAlert size={19} strokeWidth={1.75} aria-hidden />
+              </span>
+              <div>
+                <strong>
+                  {healthError
+                    ? "Local backend is unreachable"
+                    : overviewError
+                      ? "Tender data could not be refreshed"
+                      : "Some local services need attention"}
+                </strong>
+                <p>
+                  {healthError
+                    ? "Run start.command from the project folder, then refresh this page."
+                    : overviewError
+                      ? "Check the local API and database readiness, then refresh."
+                      : health?.checks.find((check) =>
+                          ["failed", "warning", "waiting"].includes(check.status),
+                        )?.detail ?? "Open Settings to inspect local service checks."}
+                  {(healthError || overviewError) && hasOverview
+                    ? " Counts are from the last available response."
+                    : ""}
+                </p>
+              </div>
+              <div className="inline-banner-actions">
+                <button
+                  type="button"
+                  className="button button-sm"
+                  disabled={loading}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw size={14} aria-hidden />
+                  Retry
+                </button>
+                {view !== "settings" ? <TextLink to="settings">Check readiness</TextLink> : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="page-content" id={view}>
+            {children}
+          </div>
+
+          <footer className="page-footer">
+            <span>
+              <CircleCheck size={14} strokeWidth={1.8} aria-hidden /> Official-source data when verified
+            </span>
+            <TextLink to="coverage">Coverage and recovery</TextLink>
+          </footer>
+        </main>
+      </div>
     </div>
   );
 }

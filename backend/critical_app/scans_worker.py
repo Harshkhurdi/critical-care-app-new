@@ -46,6 +46,39 @@ class Claim:
     attempts: int
 
 
+def has_active_scan_for_host(conn, host: str) -> bool:
+    """Return True when an active (queued/running) scan has pending or running pages on `host`."""
+    if not host:
+        return False
+    row = conn.execute(
+        """SELECT EXISTS(
+               SELECT 1
+               FROM scan_pages p
+               JOIN scans s ON s.id = p.scan_id
+               WHERE s.status IN ('queued', 'running')
+                 AND p.status IN ('pending', 'running')
+                 AND p.host = %s
+           )""",
+        (host,),
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def active_scan_running() -> bool:
+    """Return True when any queued/running scan still has pending or running listing pages."""
+    with transaction() as conn:
+        row = conn.execute(
+            """SELECT EXISTS(
+                   SELECT 1
+                   FROM scan_pages p
+                   JOIN scans s ON s.id = p.scan_id
+                   WHERE s.status IN ('queued', 'running')
+                     AND p.status IN ('pending', 'running')
+               )"""
+        ).fetchone()
+        return bool(row and row[0])
+
+
 def heartbeat(worker_id):
     with transaction() as conn:
         conn.execute('''INSERT INTO scan_workers VALUES (%s,clock_timestamp()) ON CONFLICT(id)
@@ -516,11 +549,12 @@ def main():
                 verified = run_one_verification()
                 inspected = process_one_attachment() if not stop.is_set() else False
                 if not verified and not inspected:
+                    scan_busy = active_scan_running()
                     now = monotonic()
                     if now >= next_reconcile:
-                        next_reconcile = now + 60
+                        next_reconcile = now + (120 if scan_busy else 60)
                         reconcile_unverified_candidates(limit=50)
-                    stop.wait(1)
+                    stop.wait(2 if scan_busy else 1)
             except (psycopg.Error, SQLAlchemyError, ValueError):
                 log.warning('Verification queue unavailable. Reconnecting to the local database.')
                 stop.wait(5)

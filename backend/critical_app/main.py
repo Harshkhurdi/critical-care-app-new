@@ -20,6 +20,7 @@ from critical_app.database import database_engine
 from critical_app.document_extract import PARSER_VERSION
 from critical_app.auto_verify import router as auto_verify_router
 from critical_app.attachments import router as attachments_router
+from critical_app.bid_pipeline import VALID_PIPELINE_STAGE_FILTERS, router as bid_pipeline_router
 from critical_app.documents import router as documents_router
 from critical_app.operations import router as operations_router
 from critical_app.evidence import router as evidence_router
@@ -28,6 +29,7 @@ from critical_app.coverage_matrix import router as coverage_matrix_router
 from critical_app.captcha_sessions import (
     captcha_workflow_diagnostics,
     enrich_assistance_tasks,
+    list_assisted_institutional_portals,
     router as captcha_sessions_router,
     shutdown_captcha_sessions,
 )
@@ -180,6 +182,7 @@ def list_tenders(
     status: str | None = Query(default=None),
     source: str | None = Query(default=None, max_length=180),
     region: str | None = Query(default=None, max_length=80),
+    pipeline_stage: str | None = Query(default=None),
     sort: Literal["closing_at", "published_at", "title", "source"] = Query(default="closing_at"),
     order: Literal["asc", "desc"] = Query(default="asc"),
 ) -> TenderPage:
@@ -188,6 +191,12 @@ def list_tenders(
         raise HTTPException(
             422,
             f"Unsupported tender status filter '{cleaned_status}'. Allowed values: {', '.join(sorted(VALID_TENDER_STATUS_FILTERS))}.",
+        )
+    cleaned_pipeline_stage = (pipeline_stage or "").strip() or None
+    if cleaned_pipeline_stage is not None and cleaned_pipeline_stage not in VALID_PIPELINE_STAGE_FILTERS:
+        raise HTTPException(
+            422,
+            f"Unsupported pipeline_stage filter '{cleaned_pipeline_stage}'. Allowed values: {', '.join(sorted(VALID_PIPELINE_STAGE_FILTERS))}.",
         )
     try:
         with database_engine().connect() as conn:
@@ -203,6 +212,7 @@ def list_tenders(
                     status=cleaned_status,
                     source=source,
                     region=region,
+                    pipeline_stage=cleaned_pipeline_stage,
                     sort=sort,
                     order=order,
                 )
@@ -247,12 +257,13 @@ app.include_router(insights_router)
 app.include_router(coverage_matrix_router)
 app.include_router(register_router)
 app.include_router(rate_contracts_router)
+app.include_router(bid_pipeline_router)
 app.include_router(captcha_sessions_router)
 app.include_router(schedule_router)
 app.include_router(standalone_import_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 app.add_middleware(CORSMiddleware, allow_origins=configured_cors_origins(),
-                   allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
+                   allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type"])
 
 
 class RuntimeIdentity(BaseModel):
@@ -439,7 +450,11 @@ def manual_tasks():
     with scan_db(snapshot=True) as conn:
         result = assistance_tasks(conn)
         tasks = enrich_assistance_tasks(conn, result["tasks"])
-        return {"tasks": tasks, "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks)}
+        return {
+            "tasks": tasks,
+            "assisted_portals": list_assisted_institutional_portals(),
+            "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks),
+        }
 
 
 class ManualTaskAction(BaseModel):
@@ -451,4 +466,8 @@ def update_manual_task(task_id: UUID, body: ManualTaskAction):
     with scan_db() as conn:
         result = assistance_action(conn, task_id, body.action)
         tasks = enrich_assistance_tasks(conn, result["tasks"])
-        return {"tasks": tasks, "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks)}
+        return {
+            "tasks": tasks,
+            "assisted_portals": list_assisted_institutional_portals(),
+            "workflow_diagnostics": captcha_workflow_diagnostics(conn, tasks),
+        }

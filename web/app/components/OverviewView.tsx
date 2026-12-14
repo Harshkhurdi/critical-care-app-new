@@ -16,7 +16,13 @@ import {
 } from "lucide-react";
 import { Badge, Panel, TextLink, count, keyOf, labelOf, statusTone } from "../dashboard-ui";
 import { formattedDate, submissionTime } from "../lib/format";
-import type { Dimension, EquipmentDimension, Health, Overview, ScanSummaryBrief } from "../lib/types";
+import type {
+  Dimension,
+  EquipmentDimension,
+  Health,
+  Overview,
+  ScanSummaryBrief,
+} from "../lib/types";
 import { defaultTenderSelection, tenderHref } from "../tender-visibility";
 import { Breakdown, EquipmentBreakdown, SourceList, SystemChecks } from "./SystemChecks";
 

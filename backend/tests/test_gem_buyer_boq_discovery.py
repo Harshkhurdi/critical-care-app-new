@@ -222,8 +222,8 @@ def test_gem_preserves_all_existing_checkpoints_and_adds_categories_boq_and_buye
     assert [gem.GeMAdapter.query_numbers[k] for k in original_deep_keys] == list(range(1, 20))
     assert len(gem.DEEP_SEARCH_TERMS) < 100
 
-    # Existing 39 REGIONAL_QUERIES keep exact checkpoint indices 1..39 and total < 100.
-    assert len(gem.REGIONAL_QUERIES) < 100
+    # Existing 39 REGIONAL_QUERIES keep exact checkpoint indices 1..39 and total < REGIONAL_QUERY_STRIDE.
+    assert len(gem.REGIONAL_QUERIES) < gem.REGIONAL_QUERY_STRIDE
     assert gem.REGIONAL_BY_KEY["icu-ventilators-v2"][0] == 1
     assert gem.REGIONAL_BY_KEY["pgimer-chandigarh"][0] == 2
     assert gem.REGIONAL_BY_KEY["boq-medical-equipment"][0] == 27

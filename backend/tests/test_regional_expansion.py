@@ -289,7 +289,7 @@ def test_hll_rishikesh_and_bilaspur_phase12_upgrades(monkeypatch):
 def test_phase12_87_requirement_matrix_and_dec6_audit_integrity(test_schema):
     migrate()
     assert set(regional_institutions.REGIONAL_ADAPTERS) == {"hites", "aims-mohali", "aimss", "rpgmc-tanda"}
-    assert sum(len(entries) for entries in REQUIRED.values()) == 87
+    assert sum(len(entries) for entries in REQUIRED.values()) == 93
 
     for key in ("hites", "aims-mohali", "aimss", "rpgmc-tanda", "aiims-rishikesh"):
         methods = discovery_methods(key)
@@ -315,9 +315,11 @@ def test_phase12_87_requirement_matrix_and_dec6_audit_integrity(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] == "2026-12-14"
 
-    for key in ("hmscl", "defence-eproc", "ireps"):
+    for key in ("defence-eproc", "ireps"):
         assert audits[key]["classification"] == "manual_only"
         assert audits[key]["checked_date"] == "2026-12-06"
+    assert audits["hmscl"]["classification"] == "shared_publication"
+    assert audits["hmscl"]["shared_with"] == "haryana-etenders"
 
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
     assert audits["gmsh-sector16"]["checked_date"] == "2026-12-13"
@@ -325,7 +327,7 @@ def test_phase12_87_requirement_matrix_and_dec6_audit_integrity(test_schema):
     with database_engine().begin() as conn:
         matrix = read_source_requirements(conn)
     rows = {row["key"]: row for row in matrix["rows"]}
-    assert len(rows) == 87
+    assert len(rows) == 93
     assert all(row["classification"] in CLASSIFICATIONS for row in rows.values())
     assert rows["pilbs-mohali"]["classification"] == "automated_partial"
     assert rows["bbmb-nangal"]["classification"] == "temporarily_unavailable"

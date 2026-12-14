@@ -1,6 +1,14 @@
-import { Activity, ArrowUpRight, Copy, Download, Layers3, Pause, Play, Radar, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, ArrowUpRight, Copy, Download, ExternalLink, Layers3, Loader2, Pause, Play, Radar, RefreshCw, Square, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Empty, Panel, TextLink, count, labelOf, safeSource, statusTone, type Source } from "./dashboard-ui";
+import {
+  deriveCoverageMode,
+  fetchCoverageSources,
+  getIndirectSourceKeys,
+  launchInteractiveSourceCheck,
+  parentConnectorLabel,
+} from "./lib/api";
+import type { CoverageSourceRow } from "./lib/types";
 import "./tender-visibility.css";
 
 type ChangedReference = { key: string; reference: string };
@@ -510,11 +518,30 @@ function PageCheckpoints({ pages }: { pages: ScanPage[] }) {
   );
 }
 
-function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSource; registry?: Source; workspace: Workspace }) {
+function SourceRecoveryRow({
+  source,
+  registry,
+  coverage,
+  coverageNames,
+  highlighted,
+  onJumpToSource,
+  workspace,
+}: {
+  source?: ScanSource;
+  registry?: Source;
+  coverage?: CoverageSourceRow;
+  coverageNames?: ReadonlyMap<string, string>;
+  highlighted?: boolean;
+  onJumpToSource?: (sourceKey: string) => void;
+  workspace: Workspace;
+}) {
   const [copyStatus, setCopyStatus] = useState("");
   const [reconcileScanId, setReconcileScanId] = useState<string | null>(null);
-  const name = source?.name ?? registry?.name;
-  const url = safeSource(source?.url ?? registry?.url ?? null);
+  const [launchingCheck, setLaunchingCheck] = useState(false);
+  const [launchStatus, setLaunchStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  const rowKey = source?.key ?? registry?.key ?? coverage?.key ?? "";
+  const name = source?.name ?? registry?.name ?? coverage?.name;
+  const url = safeSource(source?.url ?? registry?.url ?? coverage?.url ?? null);
   const planned = Boolean(source && source.pages_total > 0);
   const status = planned ? source?.status : registry?.status ?? source?.status;
   if (!name || !status) return null;
@@ -522,6 +549,53 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
   const previewOpen = Boolean(reconcileScanId && reconcileScanId === workspace.scan?.id);
   const lastSuccess = source?.pages?.flatMap((page) => page.completed_at ? [page.completed_at] : [])
     .sort((left, right) => Date.parse(right) - Date.parse(left))[0];
+  const coverageMode = coverage ? deriveCoverageMode(coverage) : null;
+  const parentKeys = coverage ? getIndirectSourceKeys(coverage) : [];
+  const isSharedCovered = !planned && coverageMode === "covered_via_shared_portal";
+  const isInteractiveHandoff = coverageMode === "interactive_handoff";
+
+  let subtitleText: string;
+  if (source && planned) {
+    subtitleText = `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed · ${count(source.pages_remaining)} pages remaining`;
+  } else if (isSharedCovered) {
+    subtitleText = parentKeys.length
+      ? `Monitored via ${parentKeys.map((k) => parentConnectorLabel(k, coverageNames)).join(" · ")}`
+      : "Monitored via GeM / State eTenders";
+  } else if (isInteractiveHandoff) {
+    subtitleText = parentKeys.length
+      ? `Interactive browser check available · Also tracked via ${parentKeys.map((k) => parentConnectorLabel(k, coverageNames)).join(", ")}`
+      : "Interactive browser check available";
+  } else if (coverageMode === "direct_automated") {
+    subtitleText = "Direct automated source · not queued in this scan mode";
+  } else if (coverageMode === "manual_only") {
+    subtitleText = "Manual monitoring only";
+  } else {
+    subtitleText = "Outside the latest scan plan";
+  }
+
+  async function handleLaunchInteractive() {
+    if (!rowKey || launchingCheck) return;
+    setLaunchingCheck(true);
+    setLaunchStatus(null);
+    try {
+      const task = await launchInteractiveSourceCheck(rowKey);
+      setLaunchStatus({
+        text:
+          task.session_message ||
+          "Interactive browser session launched. Complete verification in the opened portal window or monitor progress in Human Assistance.",
+      });
+    } catch (failure) {
+      setLaunchStatus({
+        text:
+          failure instanceof Error
+            ? failure.message
+            : "Could not launch the interactive portal check.",
+        error: true,
+      });
+    } finally {
+      setLaunchingCheck(false);
+    }
+  }
 
   async function copyDiagnostic() {
     const scan = workspace.scan;
@@ -556,17 +630,52 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
   }
 
   return (
-    <li className="scan-source-row">
+    <li
+      id={rowKey ? `source-row-${rowKey}` : undefined}
+      className={`scan-source-row${highlighted ? " scan-source-row-highlight" : ""}`}
+    >
       <details>
         <summary>
-          <span className="scan-source-name"><strong>{name}</strong>
-            <small>{source && planned ? `${count(source.pages_completed)} / ${count(source.pages_total)} pages completed · ${count(source.pages_remaining)} pages remaining` : "Outside the latest scan plan"}</small>
+          <span className="scan-source-name">
+            <strong>{name}</strong>
+            <small>{subtitleText}</small>
           </span>
-          <ScanStatus status={status} />
+          {isSharedCovered ? (
+            <Badge tone="info">Covered via GeM / State eTenders</Badge>
+          ) : !planned && isInteractiveHandoff ? (
+            <Badge tone="accent">Interactive Handoff</Badge>
+          ) : !planned && coverageMode === "direct_automated" ? (
+            <Badge tone="ok">Direct Automated</Badge>
+          ) : (
+            <ScanStatus status={status} />
+          )}
         </summary>
         <div className="scan-source-content">
           {registry?.region ? <p>{registry.region}</p> : null}
-          <p>{planned ? source?.detail : registry?.detail ?? source?.detail}</p>
+          <p>
+            {planned
+              ? source?.detail
+              : isSharedCovered && coverage?.next_action
+                ? coverage.next_action
+                : registry?.detail ?? source?.detail ?? coverage?.next_action}
+          </p>
+          {parentKeys.length > 0 ? (
+            <div className="connector-pill-row" aria-label="Covered via parent connectors">
+              <span className="connector-pill-label">
+                {isInteractiveHandoff ? "Also covered via:" : "Covered via:"}
+              </span>
+              {parentKeys.map((parentKey) => (
+                <button
+                  key={parentKey}
+                  type="button"
+                  className="connector-pill"
+                  onClick={() => onJumpToSource?.(parentKey)}
+                >
+                  {parentConnectorLabel(parentKey, coverageNames)}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {source && planned ? <>
             <dl className="scan-facts">
               <div><dt>Next unfinished page</dt><dd>{count(source.next_page)}</dd></div>
@@ -589,6 +698,21 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
             {status === "blocked_captcha" ? <p>Open Human Assistance to launch a headed browser session, solve the CAPTCHA directly on the official portal, and retry this checkpoint; independent healthy sources continue automatically.</p> : null}
           </> : null}
           <div className="scan-actions">
+            {isInteractiveHandoff ? (
+              <button
+                className="button scan-primary"
+                type="button"
+                disabled={launchingCheck}
+                onClick={() => void handleLaunchInteractive()}
+              >
+                {launchingCheck ? (
+                  <Loader2 size={15} className="spinning" aria-hidden />
+                ) : (
+                  <ExternalLink size={15} aria-hidden />
+                )}
+                {launchingCheck ? "Launching…" : "Launch Interactive Check"}
+              </button>
+            ) : null}
             {source?.can_resume ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("resume_source", source.key)}>Resume Remaining Pages</button> : null}
             {source?.can_retry ? <button className="button" type="button" disabled={!canAct} onClick={() => void workspace.act("retry_source", source.key)}>Retry Failed Pages</button> : null}
             {source?.can_rescan ? <button className="button" type="button" disabled={!canAct} onClick={async () => {
@@ -598,9 +722,18 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
             {source?.can_reconcile && source.reconciliation_pages?.length && !previewOpen ? <button className="button" type="button" disabled={!canAct} onClick={() => setReconcileScanId(workspace.scan?.id ?? null)}>Reconcile Changed Results</button> : null}
             {planned ? <button className="button" type="button" onClick={() => void copyDiagnostic()}><Copy size={15} aria-hidden />Copy Diagnostic Report</button> : null}
             {url ? <a className="button" href={url} target="_blank" rel="noreferrer">Open Official Portal<ArrowUpRight size={15} aria-hidden /></a> : null}
-            {status === "blocked_captcha" ? <TextLink to="assistance">Review CAPTCHA Tasks</TextLink> : null}
+            {status === "blocked_captcha" || isInteractiveHandoff ? <TextLink to="assistance">Review CAPTCHA Tasks</TextLink> : null}
             <small role="status">{copyStatus}</small>
           </div>
+          {launchStatus ? (
+            <p
+              className={`inst-launch-feedback${launchStatus.error ? " inst-launch-feedback-error" : ""}`}
+              role={launchStatus.error ? "alert" : "status"}
+            >
+              {launchStatus.text}{" "}
+              {!launchStatus.error ? <TextLink to="assistance">Open Human Assistance</TextLink> : null}
+            </p>
+          ) : null}
           {previewOpen && source?.can_reconcile && source.reconciliation_pages?.length ? <div className="scan-confirm">
             <p>Start a bounded check of the listing pages below. The original scan and its checkpoints stay in history.</p>
             <ul>
@@ -626,13 +759,77 @@ function SourceRecoveryRow({ source, registry, workspace }: { source?: ScanSourc
 }
 
 function ScanSources({ workspace, registry = [] }: { workspace: Workspace; registry?: Source[] }) {
+  const [coverageRows, setCoverageRows] = useState<CoverageSourceRow[]>([]);
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchCoverageSources(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && Array.isArray(res?.rows)) {
+          setCoverageRows(res.rows);
+        }
+      })
+      .catch(() => {
+        // Lightweight enhancement; silently fall back to scan + registry data when unavailable.
+      });
+    return () => controller.abort();
+  }, []);
+
+  const coverageByKey = useMemo(
+    () => new Map(coverageRows.map((row) => [row.key, row])),
+    [coverageRows],
+  );
+  const coverageNames = useMemo(
+    () => new Map(coverageRows.map((row) => [row.key, row.name])),
+    [coverageRows],
+  );
+
+  const handleJumpToSource = useCallback((targetKey: string) => {
+    const row = document.getElementById(`source-row-${targetKey}`);
+    if (row) {
+      const details = row.querySelector("details");
+      if (details) details.open = true;
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedKey(targetKey);
+      window.setTimeout(() => {
+        setHighlightedKey((current) => (current === targetKey ? null : current));
+      }, 2200);
+    } else {
+      window.location.hash = "coverage";
+    }
+  }, []);
+
   const planned = workspace.scan?.sources ?? [];
   const sourceRegistry = new Map(registry.map((source) => [source.key, source]));
   const scanned = new Set(planned.map((source) => source.key));
   return (
     <ul className="scan-source-list">
-      {planned.map((source) => <SourceRecoveryRow key={source.key} source={source} registry={sourceRegistry.get(source.key)} workspace={workspace} />)}
-      {registry.filter((source) => !scanned.has(source.key)).map((source) => <SourceRecoveryRow key={source.key} registry={source} workspace={workspace} />)}
+      {planned.map((source) => (
+        <SourceRecoveryRow
+          key={source.key}
+          source={source}
+          registry={sourceRegistry.get(source.key)}
+          coverage={coverageByKey.get(source.key)}
+          coverageNames={coverageNames}
+          highlighted={highlightedKey === source.key}
+          onJumpToSource={handleJumpToSource}
+          workspace={workspace}
+        />
+      ))}
+      {registry
+        .filter((source) => !scanned.has(source.key))
+        .map((source) => (
+          <SourceRecoveryRow
+            key={source.key}
+            registry={source}
+            coverage={coverageByKey.get(source.key)}
+            coverageNames={coverageNames}
+            highlighted={highlightedKey === source.key}
+            onJumpToSource={handleJumpToSource}
+            workspace={workspace}
+          />
+        ))}
     </ul>
   );
 }

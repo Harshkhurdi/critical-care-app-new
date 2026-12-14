@@ -22,6 +22,7 @@ REQUIRED = {
         ("haryana-etenders", "Haryana eTenders"), ("uttarakhand-etenders", "Uttarakhand eTenders"),
         ("esic", "Employees’ State Insurance Corporation"), ("defence-eproc", "Defence eProcurement"),
         ("ireps", "Indian Railways eProcurement"), ("hll", "HLL Lifecare"), ("hites", "HITES"),
+        ("becil", "Broadcast Engineering Consultants India Limited (BECIL)"), ("hscc", "HSCC (India) Limited"),
         ("icmr", "Indian Council of Medical Research"), ("aiims-central", "Central AIIMS procurement"),
     ),
     "Punjab and Chandigarh": (
@@ -35,6 +36,7 @@ REQUIRED = {
         ("esic-punjab-chandigarh", "ESIC in Punjab and Chandigarh"),
         ("hbch-punjab", "Homi Bhabha Cancer Hospital and Research Centre"), ("tmc", "Tata Memorial Centre"),
         ("aiims-bathinda", "AIIMS Bathinda"), ("bbmb-nangal", "BBMB Hospital, Nangal"),
+        ("csir-csio", "CSIR-CSIO Chandigarh"), ("iiser-mohali", "IISER Mohali"),
     ),
     "Himachal Pradesh": (
         ("hpmscl", "Himachal Pradesh Medical Services Corporation"), ("aiims-bilaspur", "AIIMS Bilaspur"),
@@ -63,12 +65,14 @@ REQUIRED = {
         ("gmc-doon", "Government Doon Medical College"), ("gmc-haldwani", "GMC Haldwani"),
         ("gmc-srinagar-garhwal", "GMC Srinagar Garhwal"), ("gmc-almora", "Government Medical College Almora"),
         ("hnbumu", "HNB Uttarakhand Medical Education University"), ("esic-rudrapur", "ESIC Hospital, Rudrapur"),
+        ("gmc-rudrapur", "GMC Rudrapur"),
         ("uttarakhand-district-hospitals", "Uttarakhand government district hospitals"),
     ),
     "Jammu and Kashmir": (
         ("aiims-jammu", "AIIMS Jammu institutional connector"), ("jkmscl", "JKMSCL"), ("skims", "SKIMS Soura"),
         ("gmc-jammu", "GMC Jammu"), ("gmc-srinagar", "GMC Srinagar"), ("gmc-kathua", "GMC Kathua"),
         ("gmc-rajouri", "GMC Rajouri"), ("gmc-anantnag", "GMC Anantnag"), ("gmc-baramulla", "GMC Baramulla"),
+        ("gmc-handwara", "GMC Handwara"),
         ("gmc-doda", "GMC Doda"), ("nhm-jk", "NHM Jammu and Kashmir"),
         ("jk-district-hospitals", "Jammu and Kashmir government district hospitals"),
     ),
@@ -397,6 +401,305 @@ LIVE_SOURCE_AUDITS_2026_12_13: dict[str, dict[str, str]] = {
 }
 
 
+INTERACTIVE_HANDOFF_KEYS: frozenset[str] = frozenset((
+    "gmch-sector32", "tmc", "hbch-punjab", "nhm-himachal", "himachal-district-hospitals",
+))
+
+# Wave 3 remediation & net-new connector overlay (2026-12-14).
+WAVE3_AUDITS_2026_12_14: dict[str, dict] = {
+    "uttarakhand-medical-education": {
+        "url": "https://medicaleducation.uk.gov.in/notice-category/tenders/",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked 14 Dec 2026: medicaleducation.uk.gov.in/robots.txt HTTP 200 (permitted). S3WaaS /notice-category/tenders/ "
+            "(1 active Dec 2026-Jan 2027 row) and /past-notices/tenders/ (6 archived rows) expose verified bucket-pinned PDFs on "
+            "cdnbbsr.s3waas.gov.in. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "gmc-almora": {
+        "url": "https://ssjgimsralmora.org/tenders.html",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked 14 Dec 2026: ssjgimsralmora.org/robots.txt HTTP 404 (RFC 9309 permitted). /tenders.html exposes live CMS notices "
+            "with verified first-party /assets/admin/uploads/*.pdf links. Wired in ADAPTERS with auto_documents=True; Uttarakhand eTenders "
+            "and GeM separately publish equipment bids."
+        ),
+    },
+    "gmc-srinagar-garhwal": {
+        "url": "https://vcsgsrinagar.org/",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked 14 Dec 2026: vcsgsrinagar.org/robots.txt HTTP 404 (RFC 9309 permitted). Recent Updates notice board returned 46 live "
+            "notices (quotations, EDL, rate contracts) with verified first-party /p-contents/uploads/*.pdf links. Wired in ADAPTERS with "
+            "auto_documents=True; Uttarakhand eTenders and GeM separately publish major equipment bids."
+        ),
+    },
+    "uttarakhand-health": {
+        "url": "https://uktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "uttarakhand-etenders",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Live-probed 14 Dec 2026: health.uk.gov.in/notice-category/tenders/ and /past-notices/tenders/ load HTTP 200 cleanly "
+            "(robots permitted) but both report zero notices. Actively monitored via Uttarakhand eTenders (MHFW - DG Medical Health) and GeM."
+        ),
+    },
+    "nhm-uttarakhand": {
+        "url": "https://uktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "uttarakhand-etenders",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Live-probed 14 Dec 2026: nhm.uk.gov.in/notice-category/tenders/ and /past-notices/tenders/ load HTTP 200 cleanly "
+            "(robots permitted) but both report zero notices. Actively monitored via Uttarakhand eTenders (Director NHM UKHFWS) and GeM."
+        ),
+    },
+    "gmc-doon": {
+        "url": "https://uktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "uttarakhand-etenders",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Live-probed 14 Dec 2026: gdmcuk.com/tenders/ displays 'Tenders - Coming soon' (0 tender rows). Actively monitored via "
+            "Uttarakhand eTenders (Principal - Government Doon Medical College Dehradun) and GeM."
+        ),
+    },
+    "gmc-haldwani": {
+        "url": "https://uktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "uttarakhand-etenders",
+        "indirect_sources": ["uttarakhand-etenders", "uttarakhand-medical-education", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Live-probed 14 Dec 2026: medicaleducation.uk.gov.in/gmc-haldwani/ lists admission SOPs only; legacy gmchld domains unreachable. "
+            "Actively monitored via Uttarakhand eTenders (Principal - GMC Haldwani), Uttarakhand DME tenders, and GeM."
+        ),
+    },
+    "hnbumu": {
+        "url": "https://uktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "uttarakhand-etenders",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Live-probed 14 Dec 2026: hnbumu.ac.in/tenders.html loads HTTP 200 (robots permitted) displaying 'No New Tender'. "
+            "Actively monitored via Uttarakhand eTenders (VC-H.N. Bahuguna Medical Education University) and GeM."
+        ),
+    },
+    "gmc-nahan": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026: no official .hp.gov.in/.ac.in institutional tender site exists (squatted domain strictly excluded). "
+            "Actively monitored via Himachal Pradesh eTenders (DMER / Dr. YSP GMC Nahan) and GeM."
+        ),
+    },
+    "hpmscl": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026: no standalone hpmscl.hp.gov.in portal exists; HPMSCL publishes official bids via Himachal Pradesh "
+            "eTenders and GeM, both actively monitored."
+        ),
+    },
+    "hmscl": {
+        "url": "https://etenders.hry.nic.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "haryana-etenders",
+        "indirect_sources": ["haryana-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Open-tender page (hmscl.org.in/Notices.aspx) is empty; 58 active HMSCL Rate Contracts are ingested in /rate-contracts, "
+            "and open bids are actively monitored via Haryana eTenders (HMSCL) and GeM."
+        ),
+    },
+    "nhm-himachal": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Wave 2 verified: nhm.hp.gov.in/robots.txt returns HTTP 403 ACCESS_DENIED. Registered for on-demand Interactive Handoff in "
+            "captcha_sessions and actively monitored indirectly via Himachal Pradesh eTenders (NHM HP / HPMSCL) and GeM."
+        ),
+    },
+    "gmc-hamirpur": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Wave 2 verified: rgmchamirpur.org serves an InfinityFree slowAES anti-bot wall (bypass prohibited by policy) and no "
+            "alternate official register exists. Actively monitored indirectly via Himachal Pradesh eTenders (DMER / GMC Hamirpur) and GeM."
+        ),
+    },
+    "slbsgmch-nerchowk": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Wave 2 verified: slbsgmchmandi.com serves an expired May 2022 self-signed TLS certificate (weakening TLS prohibited) and "
+            "no alternate official register exists. Actively monitored indirectly via Himachal Pradesh eTenders (DMER / SLBSGMCH Nerchowk) and GeM."
+        ),
+    },
+    "gmch-sector32": {
+        "url": "https://etenders.chd.nic.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "chandigarh-etenders",
+        "indirect_sources": ["chandigarh-etenders", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): both gmch.gov.in/robots.txt and "
+            "www.gmch.gov.in/robots.txt return HTTP 403 ACCESS_DENIED. Registered for on-demand Interactive Handoff in "
+            "captcha_sessions (entry_url=https://gmch.gov.in/); monitor indirectly via Chandigarh eTenders (GMCH Sector 32) and GeM."
+        ),
+    },
+    "tmc": {
+        "url": "https://eprocure.gov.in/eprocure/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "cppp",
+        "indirect_sources": ["cppp", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): tmc.gov.in/robots.txt returns an F5 BIG-IP ASM "
+            "WAF block ('Request Rejected'). Registered for on-demand Interactive Handoff in captcha_sessions "
+            "(entry_url=https://tmc.gov.in/m_events/Events/Tenders, disjoint from hbch-punjab); monitor indirectly via CPPP and GeM."
+        ),
+    },
+    "hbch-punjab": {
+        "url": "https://eprocure.gov.in/eprocure/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "cppp",
+        "indirect_sources": ["cppp", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): hbchs.tmc.gov.in links Tenders to F5-blocked "
+            "tmc.gov.in. Registered for on-demand Interactive Handoff in captcha_sessions with strict Sangrur/New Chandigarh "
+            "partitioning; monitor indirectly via CPPP and GeM."
+        ),
+    },
+    "himachal-district-hospitals": {
+        "url": "https://hptenders.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "hp-etenders",
+        "indirect_sources": ["hp-etenders", "hll", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Re-probed live 14 Dec 2026 in compliant Chromium (blocked_by_portal): dduzhshimla.hp.gov.in/robots.txt returns HTTP 403 "
+            "ACCESS_DENIED. Registered for on-demand Interactive Handoff in captcha_sessions (entry_url=https://dduzhshimla.hp.gov.in/); "
+            "monitor indirectly via Himachal Pradesh eTenders, HLL MCH packages, and GeM."
+        ),
+    },
+    # --- Net-New Healthcare & Regional Connectors (6 newly wired direct HTTP adapters) ---
+    "becil": {
+        "url": "https://www.becil.com/offering-/tenders",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["cppp", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: robots.txt permitted, Drupal table.cols-7 returned 9 unique notices/page "
+            "(p1 Quick, p1-3 Deep) with verified /sites/default/files/*.pdf downloads and /node/<id> corrigenda enrichment. "
+            "Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "hscc": {
+        "url": "http://hsccltd.co.in/tender.html",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["cppp", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified live 14 Dec 2026: https://hsccindia.com/ links to http://hsccltd.co.in/tender.html (port 443 rejects TLS 1.2+; "
+            "plain HTTP listing returns 100 unique hospital/CCB/AIIMS notices incl. GeM IDs). Wired with auto_documents=False because "
+            "auto_verify_sources enforces HTTPS-only PDF retrieval; GeM/CPPP separately publish HSCC bids."
+        ),
+    },
+    "csir-csio": {
+        "url": "https://www.csio.res.in/PurchaseTenders.php",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["cppp", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: robots.txt permitted, PurchaseTenders.php returned 348 active purchase tenders "
+            "with GeM/CSIO references, timestamps, and verified /upload/PurchaseTender/*.pdf downloads. Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "iiser-mohali": {
+        "url": "https://web.iisermohali.ac.in/noticeportal/tender-invitation",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["cppp", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: robots.txt permitted, Joomla noticeportal returned 10 rows/page (p1 Quick; "
+            "p1-3 + Quotation Invitation in Deep) with bounded detail enrichment and verified /noticeportal/attachments/article/*.pdf downloads. "
+            "Wired in ADAPTERS with auto_documents=True."
+        ),
+    },
+    "gmc-handwara": {
+        "url": "https://www.gmchandwara.co.in/tender.php",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["jk-etenders", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: robots.txt permitted, /tender.php returned 7 live department tenders with "
+            "verified /pdf/*.pdf downloads. Wired in ADAPTERS with auto_documents=True; J&K eTenders and GeM separately publish formal e-tenders."
+        ),
+    },
+    "gmc-rudrapur": {
+        "url": "https://www.gmcrudrapur.com/tender.php",
+        "classification": "automated_partial",
+        "coverage_mode": "direct_automated",
+        "indirect_sources": ["uttarakhand-etenders", "gem"],
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Unlocked and verified live 14 Dec 2026: robots.txt permitted, /tender.php returned live tender table with verified "
+            "/admin/tender/*.pdf download. Wired in ADAPTERS with auto_documents=True; Uttarakhand eTenders and GeM separately publish bids."
+        ),
+    },
+}
+
+
 def source_audits():
     audited = {}
     for file_name in (
@@ -409,6 +712,7 @@ def source_audits():
         if path.is_file():
             audited.update(json.loads(path.read_text(encoding="utf-8")))
     audited.update(LIVE_SOURCE_AUDITS_2026_12_13)
+    audited.update(WAVE3_AUDITS_2026_12_14)
     return audited
 
 
@@ -546,6 +850,24 @@ def discovery_methods(key):
         return ["PHSC Procurement Wing (/en/tendersProcurement), Others (/en/otherstenders), and Engg. Wing (/en/tenders-Engg-Wing) with first-party PDFs/DOCs"]
     if key == "mamc-agroha":
         return ["Playwright headless browser adapter for MAMC Agroha (/tenders/) with browser-backed PDF/DOCX/JPEG retrieval"]
+    if key == "uttarakhand-medical-education":
+        return ["Uttarakhand DME S3WaaS active (/notice-category/tenders/) and archived (/past-notices/tenders/) tables with bucket-pinned PDFs"]
+    if key == "gmc-almora":
+        return ["SSJGIMSR Almora public tenders page (/tenders.html) and first-party /assets/admin/uploads/ PDFs"]
+    if key == "gmc-srinagar-garhwal":
+        return ["VCSG Srinagar Garhwal Recent Updates notice board (vcsgsrinagar.org/) and first-party /p-contents/uploads/ documents"]
+    if key == "becil":
+        return ["BECIL public Drupal tender table (/offering-/tenders, p1 Quick / p1-3 Deep) with /sites/default/files/ PDFs and /node/ corrigenda"]
+    if key == "hscc":
+        return ["HSCC (India) Ltd. public tender register (http://hsccltd.co.in/tender.html) with hospital/CCB/AIIMS notices and GeM/CPPP cross-refs"]
+    if key == "csir-csio":
+        return ["CSIR-CSIO Chandigarh PurchaseTenders.php register with GeM/CSIO references and direct /upload/PurchaseTender/ PDFs"]
+    if key == "iiser-mohali":
+        return ["IISER Mohali noticeportal (Tender & Quotation Invitations) with detail enrichment and /noticeportal/attachments/article/ PDFs"]
+    if key == "gmc-handwara":
+        return ["GMC Handwara public tender table (/tender.php) and first-party /pdf/ PDFs"]
+    if key == "gmc-rudrapur":
+        return ["GMC Rudrapur public tender table (/tender.php) and first-party /admin/tender/ PDFs"]
     return ["Reviewed institutional listing"] if key in ADAPTERS else []
 
 
@@ -619,12 +941,28 @@ def read_source_requirements(conn):
                               else "automated_partial")
         elif automation == "manual_only" and classification == "not_implemented":
             classification = "manual_only"
+        shared_with_key = "shkm-gmc" if shared else audit.get("shared_with")
+        raw_indirect = audit.get("indirect_sources")
+        if raw_indirect:
+            indirect_sources = list(dict.fromkeys(raw_indirect))
+        elif shared_with_key:
+            indirect_sources = [shared_with_key, "gem"] if shared_with_key != "gem" else ["gem"]
+        else:
+            indirect_sources = []
+        coverage_mode = audit.get("coverage_mode") or (
+            "direct_automated" if automation == "implemented"
+            else "interactive_handoff" if key in INTERACTIVE_HANDOFF_KEYS
+            else "covered_via_shared_portal" if (classification == "shared_publication" or shared_with_key)
+            else "manual_only"
+        )
         rows.append({
             "key": key, "name": label, "group": group, "registered": source is not None,
             "url": source["url"] if source else shared["url"] if shared else audit.get("url"),
             "automation": "shared_listing" if shared else automation,
             "classification": classification,
-            "shared_with": "shkm-gmc" if shared else audit.get("shared_with"),
+            "shared_with": shared_with_key,
+            "indirect_sources": indirect_sources,
+            "coverage_mode": coverage_mode,
             "manual_check_date": audit.get("checked_date"),
             "unresolved_tasks": assistance.get(key, 0),
             "scan_scope": recent.get("mode"), "scan_started_at": recent.get("started_at"),

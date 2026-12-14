@@ -424,7 +424,12 @@ _HTML_DOCUMENT_RE = re.compile(
     r"(?:^\s*<(?:!doctype\s+html|html|head|body|title|meta|div|p|h[1-6]|script|!--)|<(?:!doctype\s+html|html|head|body)\b|</(?:html|head|body|title|div|p)>)",
     re.I,
 )
+_HTML_TAIL_START_RE = re.compile(r"(?im)^[ \t]*<(?:!doctype\s+html\b|html\b)")
+_HTML_SCRIPT_OR_STYLE_RE = re.compile(r"(?is)<(script|style)\b[^>]*>.*?</\1>")
 _ROBOTS_DIRECTIVE_RE = re.compile(r"(?im)(?:^|>)\s*user-agent\s*:")
+_ROBOTS_RULE_DIRECTIVE_RE = re.compile(
+    r"(?im)(?:^|>)\s*(?:allow|disallow|crawl-delay|request-rate|sitemap)\s*:"
+)
 _ROBOTS_MISSING_REDIRECT_PATHS = frozenset({
     "/",
     "/404",
@@ -494,6 +499,26 @@ def _looks_like_html(text: str) -> bool:
 
 def _has_robots_directives(text: str) -> bool:
     return bool(_ROBOTS_DIRECTIVE_RE.search(text))
+
+
+def _has_html_robots_rule_block(html: str) -> bool:
+    """Return True only when an HTML page visibly embeds plain-text robots.txt rules (User-agent + rule directive)."""
+    visible = _HTML_SCRIPT_OR_STYLE_RE.sub("", html)
+    return bool(_ROBOTS_DIRECTIVE_RE.search(visible) and _ROBOTS_RULE_DIRECTIVE_RE.search(visible))
+
+
+def _split_leading_robots_and_html_tail(text: str) -> tuple[str, str] | None:
+    """Split a plain-text robots.txt prefix from an appended HTML soft-404 tail (e.g. Cloudflare Managed robots.txt)."""
+    if text.lstrip().startswith("<"):
+        return None
+    match = _HTML_TAIL_START_RE.search(text)
+    if match is None:
+        return None
+    prefix = text[: match.start()]
+    tail = text[match.start() :]
+    if _has_robots_directives(prefix) and not _looks_like_html(prefix):
+        return prefix, tail
+    return None
 
 
 def _is_same_host_robots_missing_redirect(
@@ -961,6 +986,32 @@ def enforce_robots_text(
     """Evaluate fetched /robots.txt text per RFC 9309, WAF/CAPTCHA policy, Disallow rules, and Crawl-delay."""
     ct_base = (content_type or "").split(";", 1)[0].strip().lower()
     is_html_ct = ct_base in {"text/html", "application/xhtml+xml"}
+
+    # Handle CDNs (such as Cloudflare Managed robots.txt) that prepend valid plain-text
+    # robots.txt directives ahead of an origin server's HTML soft-404 / homepage body.
+    split_tail = None if is_html_ct else _split_leading_robots_and_html_tail(robots_text)
+    if split_tail is not None:
+        prefix, html_tail = split_tail
+        tail_block = detect_waf_or_captcha(html_tail)
+        if tail_block == "CAPTCHA_REQUIRED":
+            raise FetchError(
+                "CAPTCHA_REQUIRED",
+                "The source explicitly requested a CAPTCHA on /robots.txt.",
+                http_status=http_status,
+            )
+        if tail_block == "ACCESS_DENIED":
+            raise FetchError(
+                "ACCESS_DENIED",
+                "The source denied automated access on /robots.txt (WAF/access block page).",
+                http_status=http_status,
+            )
+        log.info(
+            "RFC 9309: %s returned plain-text robots.txt directives followed by a benign HTML tail; "
+            "enforcing the leading robots.txt rules.",
+            safe_target(robots_url or url),
+        )
+        robots_text = prefix
+
     is_html_body = _looks_like_html(robots_text)
     has_directives = _has_robots_directives(robots_text)
 
@@ -980,10 +1031,10 @@ def enforce_robots_text(
                 http_status=http_status,
             )
 
-    # RFC 9309: a soft-404 / homepage HTML response without User-agent directives or WAF/CAPTCHA
-    # markers indicates no robots.txt restrictions exist for the host.
+    # RFC 9309: a soft-404 / homepage HTML response without an embedded robots.txt rule block
+    # or WAF/CAPTCHA markers indicates no robots.txt restrictions exist for the host.
     if is_html_ct or is_html_body:
-        if not has_directives:
+        if not _has_html_robots_rule_block(robots_text):
             log.info(
                 "RFC 9309: %s returned non-robots HTML (%s) without User-agent directives or WAF/CAPTCHA markers; "
                 "treating as no robots restrictions.",

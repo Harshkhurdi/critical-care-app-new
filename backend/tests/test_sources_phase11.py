@@ -198,8 +198,8 @@ def test_skims_phase11_bid_opening_supplemental_joomla_dates_and_live_page_count
 
 def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
     migrate()
-    assert sum(len(entries) for entries in REQUIRED.values()) == 87
-    assert len(ADAPTERS) == 46
+    assert sum(len(entries) for entries in REQUIRED.values()) == 93
+    assert len(ADAPTERS) == 55
     assert "aiims-jammu" in ADAPTERS
 
     # All 5 partial institutional adapters expose specific discovery methods
@@ -212,10 +212,13 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] >= "2026-12-02"
 
-    # Re-checked manual_only authorities stay strictly manual_only
-    for key in ("defence-eproc", "ireps", "hmscl", "gmc-kathua", "gmc-doda", "hnbumu"):
+    # Re-checked manual_only authorities stay strictly manual_only; HMSCL & HNBUMU promoted to shared_publication
+    for key in ("defence-eproc", "ireps", "gmc-kathua", "gmc-doda"):
         assert audits[key]["classification"] == "manual_only"
         assert audits[key]["checked_date"] >= "2026-12-02"
+    for key in ("hmscl", "hnbumu"):
+        assert audits[key]["classification"] == "shared_publication"
+        assert audits[key]["checked_date"] == "2026-12-14"
 
     # Playwright-unlocked JS portals and Wave 2 HTTP/Playwright portals are automated_partial
     for key in ("gmc-amritsar", "bps-gmc", "gmc-baramulla", "pgimer-chandigarh"):
@@ -225,9 +228,14 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] == "2026-12-14"
 
-    # Live-blocked WAF/TLS/anti-bot hosts are recorded honestly as blocked_by_portal
-    for key in ("slbsgmch-nerchowk", "gmc-hamirpur", "nhm-himachal", "himachal-district-hospitals", "tmc"):
+    # Live-blocked WAF hosts are recorded honestly as blocked_by_portal (interactive handoff);
+    # HP TLS/anti-bot hosts covered via HP eTenders + GeM are shared_publication
+    for key in ("nhm-himachal", "himachal-district-hospitals", "tmc"):
         assert audits[key]["classification"] == "blocked_by_portal"
+        assert audits[key]["checked_date"] == "2026-12-14"
+    for key in ("slbsgmch-nerchowk", "gmc-hamirpur"):
+        assert audits[key]["classification"] == "shared_publication"
+        assert audits[key]["shared_with"] == "hp-etenders"
         assert audits[key]["checked_date"] == "2026-12-14"
 
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
@@ -243,10 +251,10 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
         """)
         matrix = read_source_requirements(conn)
     rows = {row["key"]: row for row in matrix["rows"]}
-    assert len(rows) == 87
+    assert len(rows) == 93
     assert all(row["classification"] in CLASSIFICATIONS for row in rows.values())
     assert rows["aiims-jammu"]["classification"] in {"automated_partial", "automated_validated"}
     assert rows["tmc"]["classification"] == "blocked_by_portal"
-    assert rows["hmscl"]["classification"] == "manual_only"
+    assert rows["hmscl"]["classification"] == "shared_publication"
     assert rows["bps-gmc"]["classification"] in {"automated_partial", "automated_validated"}
     assert rows["gmsh-sector16"]["classification"] == "temporarily_unavailable"

@@ -37,7 +37,8 @@ def schema_ready(conn: Connection) -> bool:
               "tender_documents", "document_files", "manual_review_decisions", "storage_settings", "local_backups", "storage_activity",
               "verification_jobs", "verification_steps", "verification_evidence", "verification_source_cache",
               "current_delivery_evidence", "verified_equipment_destinations", "pending_tender_legal_review",
-              "storage_samples", "attachment_inspections", "processing_measurements", "tender_submission_windows")
+              "storage_samples", "attachment_inspections", "processing_measurements", "tender_submission_windows",
+              "tender_bid_tracking")
     all_present = conn.scalar(text("""
         SELECT bool_and(to_regclass(name) IS NOT NULL)
         FROM unnest(CAST(:names AS text[])) AS names(name)

@@ -2,6 +2,7 @@
 from collections.abc import Sequence
 from datetime import datetime
 from hashlib import sha256
+import inspect
 from pathlib import PurePosixPath
 import re
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -28,7 +29,13 @@ from critical_app.adapters.institutional import (
     IGMC_SOURCE, IGMC_URL, UHSR_SOURCE, UHSR_URL, igmc_document, uhsr_document_url,
 )
 from critical_app.adapters.listings import stable_hash
-from critical_app.adapters.public_http import HTML_LIMIT, check_robots, has_captcha, public_get
+from critical_app.adapters.public_http import (
+    HTML_LIMIT,
+    HttpProfile,
+    check_robots,
+    has_captcha,
+    public_get,
+)
 from critical_app.adapters.punjab_institutions import ICMR, NHM, PATIALA, document_route as punjab_document_route
 from critical_app.adapters.regional_institutions import (
     REGIONAL_ADAPTERS,
@@ -63,6 +70,57 @@ STATIC_AUTOMATIC_SOURCES: tuple[str, ...] = (
 DEFAULT_AUTO_DOCUMENT_EXTENSIONS: frozenset[str] = frozenset({
     "pdf", "doc", "docx", "xls", "xlsx", "csv", "odt", "zip",
 })
+GEM_DOCUMENT_HOSTS: frozenset[str] = frozenset({
+    "bidplus.gem.gov.in",
+    "bidplus-global.gem.gov.in",
+})
+# Generous per-request timeout profiles for official verification PDF downloads and
+# slow government portals (TLS verification remains strictly enforced).
+VERIFICATION_DOCUMENT_PROFILE = HttpProfile(socket_timeout=12.0, response_timeout=35.0)
+GEM_VERIFICATION_PROFILE = HttpProfile(socket_timeout=12.0, response_timeout=45.0)
+VERIFICATION_ROBOTS_PROFILE = HttpProfile(socket_timeout=12.0, response_timeout=20.0)
+_DEFAULT_CHECK_ROBOTS = check_robots
+
+
+def verification_http_profile(url: str) -> HttpProfile:
+    """Select the verification HTTP timeout profile for a given official document/status URL."""
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if host in GEM_DOCUMENT_HOSTS:
+        return GEM_VERIFICATION_PROFILE
+    return VERIFICATION_DOCUMENT_PROFILE
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _verification_check_robots(url: str, robots_url: str, *, allowed_redirect_hosts=None) -> None:
+    kwargs = {}
+    if allowed_redirect_hosts:
+        kwargs["allowed_redirect_hosts"] = allowed_redirect_hosts
+    if check_robots is _DEFAULT_CHECK_ROBOTS:
+        kwargs["profile"] = VERIFICATION_ROBOTS_PROFILE
+    check_robots(url, robots_url, **kwargs)
+
+
+def _verification_public_get(
+    url: str,
+    *,
+    content_type,
+    limit: int,
+    allowed_redirect_hosts=None,
+    profile: HttpProfile | None = None,
+) -> bytes:
+    kwargs = {"content_type": content_type, "limit": limit}
+    if allowed_redirect_hosts:
+        kwargs["allowed_redirect_hosts"] = allowed_redirect_hosts
+    if profile is not None and _accepts_kwarg(public_get, "profile"):
+        kwargs["profile"] = profile
+    return public_get(url, **kwargs)
 
 
 def _registered_adapters() -> dict:
@@ -382,16 +440,22 @@ def retrieve_document(url):
             allowed_content_types=allowed | {"application/octet-stream"},
         )
     elif redirect_hosts:
-        check_robots(url, robots_url, allowed_redirect_hosts=redirect_hosts)
-        body = public_get(
+        _verification_check_robots(url, robots_url, allowed_redirect_hosts=redirect_hosts)
+        body = _verification_public_get(
             url,
             content_type=allowed | {"application/octet-stream"},
             limit=MAX_DOCUMENT_BYTES,
             allowed_redirect_hosts=redirect_hosts,
+            profile=verification_http_profile(url),
         )
     else:
-        check_robots(url, robots_url)
-        body = public_get(url, content_type=allowed | {"application/octet-stream"}, limit=MAX_DOCUMENT_BYTES)
+        _verification_check_robots(url, robots_url)
+        body = _verification_public_get(
+            url,
+            content_type=allowed | {"application/octet-stream"},
+            limit=MAX_DOCUMENT_BYTES,
+            profile=verification_http_profile(url),
+        )
     if kind not in {"html", "htm"} and body.lstrip().startswith(b"<"):
         if has_captcha(body[:2_000_000].decode("utf-8", errors="replace")):
             raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.")
@@ -423,8 +487,13 @@ def _enrich_hll_notice(notice):
     detail_url = notice.get("notice_url")
     if not detail_url or not hll_file_url(detail_url, "/tender/view/reference/"):
         return None
-    check_robots(detail_url, HLL_HOST + "/robots.txt")
-    body = public_get(detail_url, content_type="text/html", limit=HTML_LIMIT)
+    _verification_check_robots(detail_url, HLL_HOST + "/robots.txt")
+    body = _verification_public_get(
+        detail_url,
+        content_type="text/html",
+        limit=HTML_LIMIT,
+        profile=VERIFICATION_DOCUMENT_PROFILE,
+    )
     try:
         enrich_hll_notice(notice, body.decode("utf-8-sig"))
     except (ValueError, UnicodeError):
@@ -506,8 +575,8 @@ def fetch_listing(kind, url, reference):
         digest = fingerprints[0] if len(fingerprints) == 1 else stable_hash(*fingerprints)
         return [n for n in notices if n.get("kind") != "supplemental"], digest
     if kind == "gem_status" and gem.BID_NUMBER.fullmatch(reference) and url == gem.LISTING:
-        check_robots(gem.LISTING, gem.ROBOTS)
-        check_robots(gem.SEARCH, gem.ROBOTS)
+        _verification_check_robots(gem.LISTING, gem.ROBOTS)
+        _verification_check_robots(gem.SEARCH, gem.ROBOTS)
         session = gem.public_search_session()
         body = ongoing_response(reference, session)
         try:

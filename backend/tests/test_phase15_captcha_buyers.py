@@ -73,8 +73,14 @@ def _mock_gepnic2x(monkeypatch, *, home_error: FetchError | None = None):
             raise home_error
         return GEPNIC2X_LOGIN_SHELL.encode()
 
+    def fake_browser_fallback(*_, **__):
+        if home_error is not None:
+            raise home_error
+        raise FetchError("BROWSER_UNAVAILABLE", "Mocked browser unavailable")
+
     monkeypatch.setattr(nic_portal, "public_get", fake_get)
     monkeypatch.setattr(nic_organisations, "public_get", fake_get)
+    monkeypatch.setattr(nic_portal, "_fetch_nic_html_via_browser", fake_browser_fallback)
     monkeypatch.setattr(nic_portal, "gepnic2x_post_json", lambda *_, **__: GEPNIC2X_HOME_JSON)
 
 
@@ -368,7 +374,7 @@ def test_five_new_gem_buyer_scopes_preserve_existing_ordinals_and_round_trip():
     assert gem.GeMAdapter.query_numbers["gem-buyer-mamc-agroha"] == 49
     assert gem.GeMAdapter.query_numbers["gem-buyer-gmc-srinagar-garhwal"] == 50
     assert gem.GeMAdapter.query_numbers["gem-buyer-northern-railway-firozpur"] == 51
-    assert len(gem.DEEP_SEARCH_TERMS) == 51 < 100
+    assert 51 <= len(gem.DEEP_SEARCH_TERMS) < 100
 
     # Preserve all prior 80 REGIONAL_QUERIES indices (1..80) and append 5 new ones at 81..85 (< 100).
     assert gem.REGIONAL_BY_KEY["icu-ventilators-v2"][0] == 1
@@ -379,7 +385,7 @@ def test_five_new_gem_buyer_scopes_preserve_existing_ordinals_and_round_trip():
     assert gem.REGIONAL_BY_KEY["buyer-mamc-agroha"][0] == 83
     assert gem.REGIONAL_BY_KEY["buyer-gmc-srinagar-garhwal"][0] == 84
     assert gem.REGIONAL_BY_KEY["buyer-northern-railway-firozpur"][0] == 85
-    assert 85 <= len(gem.REGIONAL_QUERIES) < 100
+    assert 85 <= len(gem.REGIONAL_QUERIES) < gem.REGIONAL_QUERY_STRIDE
 
     # All 5 new scopes map to valid watchlist buyers and buyer_watchlist discovery layer.
     new_pairs = [

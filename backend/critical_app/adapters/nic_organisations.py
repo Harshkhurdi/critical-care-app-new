@@ -49,6 +49,7 @@ ORGANISATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("gmc-chamba", "Pt Jawahar Lal Nehru Government Medical College Chamba"),
         ("gmc-hamirpur", "Dr. Radhakrishnan Government Medical College Hamirpur"),
         ("gmc-nahan", "Dr. Yashwant Singh Parmar Government Medical College Nahan"),
+        ("amru-hp", "Atal Medical and Research University Himachal Pradesh"),
     ),
     "uttarakhand-etenders": (
         ("base-hospital-kotdwar", "CMS Govt. Base Hospital Kotdwar"),
@@ -94,6 +95,8 @@ ORGANISATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("medical-education", "Directorate of Medical Education and Research"),
         ("pgims-rohtak", "Pt. B.D. Sharma University of Health Sciences Rohtak"),
         ("nhm-haryana", "National Health Mission Haryana"),
+        ("abvgmc-faridabad", "Shri Atal Bihari Vajpayee Government Medical College Chhainsa Faridabad"),
+        ("pduhs-karnal", "Pandit Deen Dayal Upadhyaya University of Health Sciences Karnal"),
     ),
     "jk-etenders": (
         ("health-medical-education", "Health and Medical Education"),
@@ -102,6 +105,8 @@ ORGANISATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("gmc-jammu", "Government Medical College Jammu"),
         ("gmc-srinagar", "Government Medical College Srinagar"),
         ("nhm-jk", "State Health Society National Health Mission J and K"),
+        ("gmc-udhampur", "Government Medical College Udhampur"),
+        ("gmc-handwara", "Government Medical College Handwara"),
     ),
     "cppp": (
         ("aiims-bathinda", "All India Institute of Medical Sciences-Bathinda"),
@@ -115,6 +120,14 @@ ORGANISATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("hll-lifecare", "HLL Lifecare Limited"),
         ("hites", "HLL Infra Tech Services Limited"),
         ("icmr", "Indian Council of Medical Research"),
+        ("bbmb", "Bhakra Beas Management Board"),
+        ("cmss", "Central Medical Services Society"),
+        ("hscc", "HSCC (India) Limited"),
+        ("becil", "Broadcast Engineering Consultants India Limited"),
+        ("aiims-awantipora", "All India Institute of Medical Sciences-Awantipora"),
+        ("niper-mohali", "National Institute of Pharmaceutical Education and Research Mohali"),
+        ("csir-csio", "Council of Scientific and Industrial Research"),
+        ("iiser-mohali", "Indian Institute of Science Education and Research Mohali"),
     ),
 }
 
@@ -140,6 +153,12 @@ ORGANISATION_ALIASES: dict[tuple[str, str], tuple[str, ...]] = {
     ("haryana-etenders", "hmscl"): (
         "Haryana Medical Services Corporation Ltd",
         "Haryana Medical Services Corporation Ltd.",
+        "HMSCL",
+    ),
+    ("haryana-etenders", "medical-education"): (
+        "Directorate of Medical Education & Research",
+        "Directorate of Medical Education and Research Haryana",
+        "Directorate of Medical Education & Research Haryana",
     ),
     ("haryana-etenders", "pgims-rohtak"): (
         "Pt. B. D. Sharma University of Health Sciences, Rohtak",
@@ -171,13 +190,70 @@ ORGANISATION_ALIASES: dict[tuple[str, str], tuple[str, ...]] = {
     ("hp-etenders", "medical-services"): (
         "HP Medical Services Corporation Limited",
         "Himachal Pradesh Medical Services Corporation Ltd",
+        "Himachal Pradesh Medical Services Corporation Ltd.",
+        "HPMSCL",
+    ),
+    ("hp-etenders", "nhm-himachal"): (
+        "State Health Society National Health Mission Himachal Pradesh",
+        "National Health Mission HP",
+        "NHM Himachal Pradesh",
+    ),
+    ("hp-etenders", "slbsgmch-nerchowk"): (
+        "Shri Lal Bahadur Shastri Government Medical College and Hospital Nerchowk",
+        "SLBS Government Medical College and Hospital Mandi",
+        "SLBSGMCH Mandi",
+    ),
+    ("hp-etenders", "gmc-hamirpur"): (
+        "Dr Radhakrishnan Government Medical College Hamirpur",
+        "Dr. Radhakrishnan Govt. Medical College Hamirpur",
+        "Radhakrishnan Government Medical College Hamirpur",
+    ),
+    ("hp-etenders", "gmc-nahan"): (
+        "Dr Yashwant Singh Parmar Government Medical College Nahan",
+        "Dr. Yashwant Singh Parmar Medical College Nahan",
+        "YSP Government Medical College Nahan",
+    ),
+    ("uttarakhand-etenders", "nhm"): (
+        "National Health Mission Uttarakhand",
+        "Uttarakhand Health and Family Welfare Society Dehradun",
+        "Director NHM Uttarakhand",
+    ),
+    ("uttarakhand-etenders", "medical-health"): (
+        "Director General Medical Health and Family Welfare",
+        "Department of Medical Health and Family Welfare",
+        "MHFW - DG Medical Health",
+    ),
+    ("uttarakhand-etenders", "medical-education"): (
+        "Directorate of Medical Education",
+        "Department of Medical Education",
+        "Director Medical Education Uttarakhand",
+    ),
+    ("uttarakhand-etenders", "gmc-haldwani"): (
+        "Principal Government Medical College Haldwani",
+        "Government Medical College Haldwani",
+    ),
+    ("uttarakhand-etenders", "gmc-almora"): (
+        "Principal - Soban Singh Jeena Government Institute of Medical Science and Research Almora",
+        "Soban Singh Jeena Government Institute of Medical Science and Research Almora",
+    ),
+    ("uttarakhand-etenders", "hnbumu"): (
+        "H.N.B. Uttarakhand Medical Education University Dehradun",
+        "Hemwati Nandan Bahuguna Uttarakhand Medical Education University",
+        "HNB Uttarakhand Medical Education University",
     ),
     ("uttarakhand-etenders", "gmc-srinagar-garhwal"): (
         "Principal - Vir Chandra Singh Garhwali Government Institute of Medical Science and Research",
         "Principal - Veer Chandra Singh Garhwali Government Institute of Medical Science and Research",
+        "Veer Chandra Singh Garhwali Government Institute of Medical Science and Research",
     ),
     ("uttarakhand-etenders", "gmc-doon"): (
         "Principal Government Doon Medical College Dehradun",
+        "Government Doon Medical College Dehradun",
+    ),
+    ("cppp", "bbmb"): (
+        "Bhakra Beas Management Board Chandigarh",
+        "Bhakra Beas Management Board Nangal",
+        "BBMB",
     ),
     ("cppp", "aiims-bathinda"): (
         "All India Institute of Medical Sciences, Bathinda",

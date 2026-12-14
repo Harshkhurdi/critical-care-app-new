@@ -685,22 +685,95 @@ class BPSGMCAdapter(BrowserListingAdapter):
     def accepts_page(self, page: PageSpec | None) -> bool:
         return super().accepts_page(page) or (page in self._deep_pages)
 
-    def _on_page(self, page_spec: PageSpec, pw_page) -> None:
+    @staticmethod
+    def _first_row_serial(pw_page) -> str:
+        try:
+            rows = pw_page.locator("#ContentPlaceHolder1_gvData tr")
+            if rows.count() > 1:
+                return (rows.nth(1).locator("td").first.inner_text(timeout=2_000) or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _click_pager_and_wait(self, pw_page, pager_locator, target_page: int) -> None:
+        before_serial = self._first_row_serial(pw_page)
+        try:
+            with pw_page.expect_navigation(wait_until="domcontentloaded", timeout=15_000):
+                pager_locator.first.click(timeout=8_000)
+        except Exception:
+            # Fallback if postback completed asynchronously or without full document navigation.
+            pass
+        try:
+            pw_page.wait_for_selector("#ContentPlaceHolder1_gvData", timeout=12_000)
+        except Exception:
+            pass
+        # Wait briefly for GridView rows to reflect the new page (avoid reading stale/mid-postback DOM).
+        for _ in range(10):
+            cur_serial = self._first_row_serial(pw_page)
+            if cur_serial and cur_serial != before_serial:
+                break
+            pw_page.wait_for_timeout(300)
+        try:
+            pw_page.wait_for_load_state("networkidle", timeout=5_000)
+        except Exception:
+            pass
+
+    def _navigate_to_page(self, page_spec: PageSpec, pw_page, nav_state: dict) -> None:
         if page_spec.number <= 1:
             return
-        # Navigate ASP.NET WebForms pager via __doPostBack sequentially up to the requested page.
+        # ASP.NET GridView renders pager links for pages 2..10 directly on page 1.
+        # Jumping directly to Page$N avoids chaining multiple 1MB ViewState postbacks.
+        direct = pw_page.locator(
+            f"#ContentPlaceHolder1_gvData tr.pgr a[href*='Page${page_spec.number}']"
+        )
+        if direct.count() > 0:
+            self._click_pager_and_wait(pw_page, direct, page_spec.number)
+            return
+
+        # Fallback: step sequentially if the requested page is beyond the first pager window.
         for target in range(2, page_spec.number + 1):
             pager_link = pw_page.locator(
                 f"#ContentPlaceHolder1_gvData tr.pgr a[href*='Page${target}']"
             )
             if pager_link.count() == 0:
-                break
-            pager_link.first.click(timeout=8_000)
-            try:
-                pw_page.wait_for_load_state("networkidle", timeout=8_000)
-            except Exception:
-                pass
-            pw_page.wait_for_timeout(800)
+                nav_state["exhausted"] = True
+                return
+            self._click_pager_and_wait(pw_page, pager_link, target)
+
+    def _on_page(self, page_spec: PageSpec, pw_page) -> None:
+        self._navigate_to_page(page_spec, pw_page, {})
+
+    def fetch(self, page: PageSpec) -> FetchedPage:
+        if not self.accepts_page(page):
+            raise FetchError("UNSUPPORTED_PAGE", "The requested page is outside the verified listing.")
+        nav_state: dict = {"exhausted": False}
+        result = fetch_rendered_page(
+            page.url,
+            timeout_ms=self.timeout_ms,
+            wait_selector=self.wait_selector,
+            post_load_wait_ms=self.post_load_wait_ms,
+            include_frames=self.include_frames,
+            on_page=lambda pw_page: self._navigate_to_page(page, pw_page, nav_state),
+        )
+        if page.number > 1 and nav_state["exhausted"]:
+            return FetchedPage(
+                [],
+                result.byte_length,
+                result.content_fingerprint,
+                page,
+                scope_limit=f"{self.scope} End of pagination reached before page {page.number}.",
+            )
+        try:
+            notices = self._parse_result(result, page)
+        except ValueError as error:
+            raise FetchError("PARSE_ERROR", str(error)) from None
+        return FetchedPage(
+            notices,
+            result.byte_length,
+            result.content_fingerprint,
+            page,
+            scope_limit=self.scope,
+        )
 
 
 class GMCAmritsarAdapter(BrowserListingAdapter):

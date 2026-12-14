@@ -185,14 +185,16 @@ def test_phase9_source_audit_promotes_evidenced_hp_uk_shared_routes(test_schema)
         ("gmc-nahan", "hp-etenders"),
         ("nhm-uttarakhand", "uttarakhand-etenders"),
         ("uttarakhand-health", "uttarakhand-etenders"),
-        ("uttarakhand-medical-education", "uttarakhand-etenders"),
         ("gmc-doon", "uttarakhand-etenders"),
         ("gmc-haldwani", "uttarakhand-etenders"),
-        ("gmc-srinagar-garhwal", "uttarakhand-etenders"),
-        ("gmc-almora", "uttarakhand-etenders"),
     ):
         assert audits[key]["classification"] == "shared_publication"
         assert audits[key]["shared_with"] == expected_shared
+
+    # Wave 3 unlocked Uttarakhand direct adapters
+    for key in ("uttarakhand-medical-education", "gmc-srinagar-garhwal", "gmc-almora"):
+        assert audits[key]["classification"] == "automated_partial"
+        assert "uttarakhand-etenders" in (audits[key].get("indirect_sources") or [])
 
     with database_engine().begin() as conn:
         conn.exec_driver_sql("""
@@ -204,7 +206,7 @@ def test_phase9_source_audit_promotes_evidenced_hp_uk_shared_routes(test_schema)
         """)
         matrix = read_source_requirements(conn)
     rows = {r["key"]: r for r in matrix["rows"]}
-    assert len(rows) == 87
+    assert len(rows) == 93
     assert all(r["classification"] in CLASSIFICATIONS for r in rows.values())
     assert rows["aiims-jammu"]["classification"] in {"automated_partial", "automated_validated"}
     assert rows["gmsh-sector16"]["classification"] == "temporarily_unavailable"

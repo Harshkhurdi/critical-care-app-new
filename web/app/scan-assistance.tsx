@@ -13,9 +13,12 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Badge, Empty, InlineBanner, Panel, TextLink, count, labelOf, safeSource, type Tone } from "./dashboard-ui";
 import {
+  FALLBACK_ASSISTED_PORTALS,
   fetchAssistance,
   isAbortError,
   launchCaptchaSession,
+  launchInteractiveSourceCheck,
+  parentConnectorLabel,
   pollCaptchaSession,
   postAssistanceAction,
   retryCaptchaSession,
@@ -24,6 +27,7 @@ import type {
   AssistanceDiagnostics,
   AssistanceSessionState,
   AssistanceTask,
+  AssistedPortal,
 } from "./lib/types";
 
 type TaskAction = "defer" | "reopen" | "resolve";
@@ -114,9 +118,11 @@ export function ScanAssistance({
   onTasksChanged?: (openCount: number) => void;
 }) {
   const [tasks, setTasks] = useState<AssistanceTask[] | null>(null);
+  const [assistedPortals, setAssistedPortals] = useState<AssistedPortal[]>(FALLBACK_ASSISTED_PORTALS);
   const [diagnostics, setDiagnostics] = useState<AssistanceDiagnostics | null>(null);
   const [revision, setRevision] = useState(0);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [busySourceKey, setBusySourceKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -131,6 +137,11 @@ export function ScanAssistance({
       .then((result) => {
         if (!current) return;
         setTasks(result.tasks);
+        if (Array.isArray(result.assisted_portals) && result.assisted_portals.length > 0) {
+          setAssistedPortals(result.assisted_portals);
+        } else {
+          setAssistedPortals(FALLBACK_ASSISTED_PORTALS);
+        }
         if (result.workflow_diagnostics) setDiagnostics(result.workflow_diagnostics);
         setError("");
         onTasksChangedRef.current?.(result.tasks.filter((task) => task.status === "open").length);
@@ -205,10 +216,39 @@ export function ScanAssistance({
   function replaceTask(updated: AssistanceTask) {
     setTasks((previous) => {
       if (!previous) return [updated];
-      const next = previous.map((item) => (item.id === updated.id ? { ...item, ...updated } : item));
+      const exists = previous.some((item) => item.id === updated.id);
+      const next = exists
+        ? previous.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+        : [updated, ...previous];
       onTasksChangedRef.current?.(next.filter((task) => task.status === "open").length);
       return next;
     });
+  }
+
+  async function handleLaunchInteractivePortal(portal: AssistedPortal) {
+    if (busySourceKey || busyTaskId) return;
+    setBusySourceKey(portal.source_key);
+    setError("");
+    setNotice("");
+    try {
+      const updated = await launchInteractiveSourceCheck(portal.source_key);
+      replaceTask({
+        ...updated,
+        name: updated.name || updated.source_name || portal.name,
+      });
+      setNotice(
+        updated.session_message ||
+          `Launched interactive browser check for ${portal.name}. Complete verification directly in the opened official portal window.`,
+      );
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : `Could not launch interactive check for ${portal.name}.`,
+      );
+    } finally {
+      setBusySourceKey(null);
+    }
   }
 
   async function handleLaunchCaptcha(task: AssistanceTask) {
@@ -643,6 +683,124 @@ export function ScanAssistance({
                 : "Reading recorded tasks from the local backend."}
           </Empty>
         )}
+      </Panel>
+
+      <Panel
+        title="On-Demand Interactive Portal Checks"
+        subtitle="WAF-protected institutional websites where operators can launch a visible Chromium check on demand. Notices are also monitored automatically via GeM and NIC feeds."
+      >
+        <div className="assisted-portals-grid">
+          {assistedPortals.map((portal) => {
+            const linkedTask =
+              (tasks ?? []).find(
+                (t) => t.source_key === portal.source_key && t.status !== "resolved",
+              ) ?? (tasks ?? []).find((t) => t.source_key === portal.source_key);
+            const isLaunching = busySourceKey === portal.source_key;
+            const linkedState = linkedTask?.session_state;
+            const linkedMeta = linkedTask
+              ? sessionStatusMeta(linkedState, linkedTask.status)
+              : null;
+            const isSessionRunning =
+              linkedState === "bootstrapping" || linkedState === "retrying";
+            const canRetryLinked = Boolean(
+              linkedTask &&
+                linkedTask.status !== "resolved" &&
+                linkedState &&
+                RETRYABLE_SESSION_STATES.has(linkedState),
+            );
+            const safeEntryUrl = safeSource(portal.entry_url);
+            const continuationSupported =
+              linkedTask?.session_continuation_supported ??
+              diagnostics?.session_continuation_supported ??
+              true;
+
+            return (
+              <article key={portal.source_key} className="assisted-portal-card">
+                <div className="assisted-portal-card-top">
+                  <div>
+                    <h3>{portal.name}</h3>
+                    <code className="cell-mono assisted-portal-key">{portal.source_key}</code>
+                  </div>
+                  {linkedMeta ? (
+                    <Badge tone={linkedMeta.tone}>
+                      {linkedMeta.spinning ? (
+                        <Loader2 size={12} className="spinning" aria-hidden />
+                      ) : null}
+                      {linkedMeta.label}
+                    </Badge>
+                  ) : (
+                    <Badge tone="accent">Interactive Handoff</Badge>
+                  )}
+                </div>
+
+                <p className="assisted-portal-reason">{portal.reason}</p>
+
+                {portal.indirect_sources.length > 0 ? (
+                  <div className="connector-pill-row" aria-label="Indirect automated coverage">
+                    <span className="connector-pill-label">Automated coverage via:</span>
+                    {portal.indirect_sources.map((srcKey) => (
+                      <span key={srcKey} className="connector-pill connector-pill-static">
+                        {parentConnectorLabel(srcKey)}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {linkedTask?.session_message ? (
+                  <p className="assisted-portal-session-msg" role="status">
+                    {linkedTask.session_message}
+                  </p>
+                ) : null}
+
+                <div className="scan-actions">
+                  <button
+                    type="button"
+                    className="button button-sm scan-primary"
+                    disabled={
+                      isLaunching ||
+                      Boolean(busySourceKey) ||
+                      Boolean(busyTaskId) ||
+                      isSessionRunning ||
+                      !continuationSupported
+                    }
+                    onClick={() => void handleLaunchInteractivePortal(portal)}
+                  >
+                    {isLaunching ? (
+                      <Loader2 size={14} className="spinning" aria-hidden />
+                    ) : (
+                      <ExternalLink size={14} aria-hidden />
+                    )}
+                    {isLaunching ? "Launching…" : "Launch Interactive Check"}
+                  </button>
+
+                  {canRetryLinked && linkedTask ? (
+                    <button
+                      type="button"
+                      className="button button-sm"
+                      disabled={Boolean(busyTaskId) || Boolean(busySourceKey)}
+                      onClick={() => void handleRetryNow(linkedTask)}
+                    >
+                      <RotateCcw size={14} aria-hidden />
+                      I Entered CAPTCHA — Retry Now
+                    </button>
+                  ) : null}
+
+                  {safeEntryUrl ? (
+                    <a
+                      className="button button-sm"
+                      href={safeEntryUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open Portal
+                      <ArrowUpRight size={13} aria-hidden />
+                    </a>
+                  ) : null}
+                </div>
+              </article>
+            );
+          })}
+        </div>
       </Panel>
 
       {diagnostics ? <AssistanceWorkflowDiagnostics diag={diagnostics} /> : null}

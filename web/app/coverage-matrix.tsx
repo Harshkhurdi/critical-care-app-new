@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { InlineBanner, Panel, TableSkeleton, TextLink, safeSource } from "./dashboard-ui";
+import { ASSISTED_PORTAL_KEYS, parentConnectorLabel } from "./lib/api";
+import type { CoverageMode } from "./lib/types";
 import "./tender-visibility.css";
 
 type Cell = {
@@ -39,6 +41,8 @@ type RequiredSource = {
   registered: boolean;
   classification: keyof typeof automationLabels;
   shared_with: string | null;
+  indirect_sources?: string[];
+  coverage_mode?: CoverageMode;
   manual_check_date: string | null;
   unresolved_tasks: number;
   scan_scope: string | null;
@@ -121,6 +125,9 @@ const CAPTCHA_PORTAL_KEYS = new Set([
 ]);
 
 function deriveCoverageCategory(source: RequiredSource): CoverageCategoryKey {
+  if (source.coverage_mode === "interactive_handoff" || ASSISTED_PORTAL_KEYS.has(source.key)) {
+    return "captcha_assisted";
+  }
   const isAutomated = ["automated_validated", "automated_partial"].includes(source.classification);
   if (CAPTCHA_PORTAL_KEYS.has(source.key) || (isAutomated && source.captcha_observed)) {
     return "captcha_assisted";
@@ -132,7 +139,12 @@ function deriveCoverageCategory(source: RequiredSource): CoverageCategoryKey {
   if (isAutomated) {
     return "automated_http";
   }
-  if (source.classification === "shared_publication" || source.shared_with) {
+  if (
+    source.coverage_mode === "covered_via_shared_portal" ||
+    source.classification === "shared_publication" ||
+    source.shared_with ||
+    (source.indirect_sources && source.indirect_sources.length > 0)
+  ) {
     return "indirect_gem_nic";
   }
   return "dead_disallowed";
@@ -454,7 +466,16 @@ export function SourceRequirements() {
                               <div>
                                 Published through{" "}
                                 {data.rows.find((row) => row.key === source.shared_with)?.name ||
-                                  source.shared_with}
+                                  parentConnectorLabel(source.shared_with)}
+                              </div>
+                            ) : null}
+                            {source.indirect_sources && source.indirect_sources.length > 0 ? (
+                              <div className="connector-pill-row" style={{ marginBlockStart: "5px" }}>
+                                {source.indirect_sources.map((key) => (
+                                  <span key={key} className="connector-pill connector-pill-static">
+                                    {parentConnectorLabel(key)}
+                                  </span>
+                                ))}
                               </div>
                             ) : null}
                             {source.captcha_observed ? (

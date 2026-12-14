@@ -11,6 +11,7 @@ from .institutional import IGMC_ADAPTER, UHSR_ADAPTER
 from .jkmscl import JKMSCLAdapter
 from .js_portals import JS_PORTAL_ADAPTERS
 from .kcgmc import KCGMCAdapter
+from .national_and_regional_new import NEW_HEALTHCARE_ADAPTERS
 from .nic_portal import nic_adapters
 from .punjab_institutions import ICMR_ADAPTER, NHM_ADAPTER, PATIALA_ADAPTER
 from .regional_institutions import REGIONAL_ADAPTERS
@@ -19,6 +20,7 @@ from .shkm import ADAPTER as SHKM_ADAPTER
 from .skims import ADAPTER as SKIMS_ADAPTER
 from .types import FetchedPage, FetchError, PageSpec, PersistedPage, SourceAdapter
 from .unlocked_institutions import UNLOCKED_ADAPTERS
+from .uttarakhand_and_hp import UTTARAKHAND_HP_ADAPTERS
 from .waf_portals import WAF_PORTAL_ADAPTERS
 
 ADAPTERS: dict[str, SourceAdapter] = {
@@ -43,6 +45,8 @@ ADAPTERS: dict[str, SourceAdapter] = {
     **ESIC_AND_STATE_ADAPTERS,
     **JS_PORTAL_ADAPTERS,
     **WAF_PORTAL_ADAPTERS,
+    **UTTARAKHAND_HP_ADAPTERS,
+    **NEW_HEALTHCARE_ADAPTERS,
     **nic_adapters(),
 }
 

@@ -17,6 +17,7 @@ CONFIRMATION = "RESET COLLECTED TENDER DATA"
 PENDING = "reset-progress.json"
 FINAL = "last-reset.json"
 TABLES = (
+    "tender_bid_tracking",
     "tender_submission_windows",
     "verification_steps", "verification_evidence", "verification_jobs", "verification_source_cache", "verification_listing_changes",
     "tenders", "source_observations", "tender_items", "tender_regions", "tender_verifications", "listing_verification_checks",

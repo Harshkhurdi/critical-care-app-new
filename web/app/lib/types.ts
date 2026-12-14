@@ -49,6 +49,93 @@ export type TenderClarification = {
   label?: string | null;
 };
 
+export type PipelineStage =
+  | "none"
+  | "shortlisted"
+  | "preparing_docs"
+  | "submitted"
+  | "won"
+  | "lost"
+  | "no_bid";
+
+export type PipelineFilterStage = PipelineStage | "active_pipeline";
+
+export type BidChecklist = {
+  tech_specs_checked?: boolean;
+  oem_maf_ready?: boolean;
+  emd_arranged?: boolean;
+  boq_priced?: boolean;
+  docs_uploaded?: boolean;
+};
+
+export type TenderPipelineSummary = {
+  pipeline_stage: PipelineStage;
+  emd_amount_inr: number | null;
+  emd_exempt: boolean;
+  pre_bid_meeting_at: string | null;
+  assigned_owner: string | null;
+  estimated_value_inr?: number | null;
+  quoted_value_inr?: number | null;
+  checklist_done?: number;
+  checklist_total?: number;
+};
+
+export type TenderPipelineRecord = {
+  tender_id: string;
+  pipeline_stage: PipelineStage;
+  emd_amount_inr: number | null;
+  emd_exempt: boolean;
+  estimated_value_inr: number | null;
+  quoted_value_inr: number | null;
+  pre_bid_meeting_at: string | null;
+  pre_bid_location: string | null;
+  assigned_owner: string | null;
+  internal_notes: string | null;
+  costing_notes: string | null;
+  checklist_json: BidChecklist;
+  created_at: string | null;
+  updated_at: string | null;
+  suggested_emd_inr: number | null;
+  suggested_pre_bid_at: string | null;
+};
+
+export type TenderPipelinePatch = {
+  pipeline_stage?: PipelineStage;
+  emd_amount_inr?: number | null;
+  emd_exempt?: boolean;
+  estimated_value_inr?: number | null;
+  quoted_value_inr?: number | null;
+  pre_bid_meeting_at?: string | null;
+  pre_bid_location?: string | null;
+  assigned_owner?: string | null;
+  internal_notes?: string | null;
+  costing_notes?: string | null;
+  checklist_json?: BidChecklist;
+};
+
+export type PipelineUpcomingEvent = {
+  tender_id: string;
+  bid_number: string;
+  title: string;
+  institution: string | null;
+  pipeline_stage: PipelineStage;
+  event_type: "submission_deadline" | "pre_bid_meeting";
+  event_at: string;
+  location: string | null;
+  emd_amount_inr: number | null;
+  emd_exempt: boolean;
+};
+
+export type PipelineSummary = {
+  stage_counts: Record<Exclude<PipelineStage, "none">, number>;
+  active_count: number;
+  total_active_emd_inr: number;
+  total_active_estimated_value_inr: number;
+  total_active_quoted_value_inr: number;
+  upcoming_events_7d: number;
+  upcoming_deadlines: PipelineUpcomingEvent[];
+};
+
 export type Tender = {
   key?: string;
   id: string;
@@ -101,6 +188,7 @@ export type Tender = {
   watchlist_buyer?: string | null;
   disposition_explanation?: string;
   clarifications?: TenderClarification[];
+  pipeline?: TenderPipelineSummary | null;
 };
 
 export type Counts = Partial<
@@ -170,6 +258,7 @@ export type TendersQueryParams = {
   status?: string;
   source?: string;
   region?: string;
+  pipeline_stage?: PipelineFilterStage | "";
   sort?: "closing_at" | "published_at" | "title" | "source";
   order?: "asc" | "desc";
 };
@@ -239,9 +328,10 @@ export type AssistanceTargetContext = {
 
 export type AssistanceTask = {
   id: string;
-  scan_id: string;
+  scan_id?: string | null;
   source_key: string;
   name: string;
+  source_name?: string;
   url: string | null;
   page_number: number | null;
   page_key: string | null;
@@ -255,6 +345,15 @@ export type AssistanceTask = {
   session_continuation_supported?: boolean;
   entry_url?: string | null;
   target_context?: AssistanceTargetContext | null;
+};
+
+export type AssistedPortal = {
+  source_key: string;
+  name: string;
+  entry_url: string;
+  portal_home_url?: string | null;
+  indirect_sources: string[];
+  reason: string;
 };
 
 export type AssistanceSessionPoll = {
@@ -280,12 +379,64 @@ export type AssistanceDiagnostics = {
 
 export type AssistanceResponse = {
   tasks: AssistanceTask[];
+  assisted_portals?: AssistedPortal[];
   workflow_diagnostics?: AssistanceDiagnostics;
+};
+
+export type CoverageMode =
+  | "direct_automated"
+  | "covered_via_shared_portal"
+  | "interactive_handoff"
+  | "manual_only";
+
+export type CoverageSourceRow = {
+  key: string;
+  name: string;
+  group: string;
+  url: string | null;
+  registered: boolean;
+  classification: string;
+  shared_with: string | null;
+  indirect_sources?: string[];
+  coverage_mode?: CoverageMode;
+  manual_check_date: string | null;
+  unresolved_tasks: number;
+  scan_scope: string | null;
+  scan_started_at: string | null;
+  expected_pages: number;
+  completed_pages: number;
+  remaining_pages: number;
+  can_resume: boolean;
+  candidates: number;
+  confirmed_equipment: number;
+  verified_active: number;
+  last_error: string | null;
+  next_action: string | null;
+  discovery_methods: string[];
+  pagination_observed: boolean;
+  document_route: boolean;
+  primary_source_originals_saved: boolean;
+  corrigendum_route: boolean;
+  captcha_observed: boolean;
+  last_successful_validation: string | null;
+  limits: string[];
+  method_checks: {
+    method: string;
+    last_successful_validation: string;
+    pages_in_last_successful_scan: number;
+  }[];
+};
+
+export type CoverageSourcesResponse = {
+  rows: CoverageSourceRow[];
+  basis: string;
+  totals: Record<string, number>;
 };
 
 export type NavViewKey =
   | "overview"
   | "tenders"
+  | "pipeline"
   | "rate-contracts"
   | "scan-monitor"
   | "review-queue"
@@ -300,7 +451,7 @@ export type NavLink = {
   key: NavViewKey;
   label: string;
   icon: LucideIcon;
-  group: "Workspace" | "Intelligence" | "Preferences";
+  group: "Workspace" | "Operations" | "Directory & System";
 };
 
 export type RouteState = {

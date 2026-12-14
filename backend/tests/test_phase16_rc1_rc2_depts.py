@@ -7,6 +7,7 @@ import pytest
 from critical_app.adapters.gem import (
     REGIONAL_BY_KEY,
     REGIONAL_QUERIES,
+    REGIONAL_QUERY_STRIDE,
     advanced_payload,
 )
 from critical_app.adapters.regional_institutions import HITES_OUTSIDE_SITE
@@ -135,7 +136,7 @@ def test_gem_state_department_queries_all_six_regions_and_payload():
         "dept-hp-health",
         "dept-uk-health",
     )
-    assert len(REGIONAL_QUERIES) < 100
+    assert len(REGIONAL_QUERIES) < REGIONAL_QUERY_STRIDE
     for key in expected_keys:
         ordinal, query = REGIONAL_BY_KEY[key]
         assert ordinal > 85

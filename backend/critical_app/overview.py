@@ -5,10 +5,11 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Connection, text
 
 from critical_app.auto_verify_sources import AUTOMATIC_SOURCES
+from critical_app.bid_pipeline import CHECKLIST_KEYS, VALID_PIPELINE_STAGE_FILTERS
 from critical_app.gte_deadlines import gte_deadline_conflicts
 
 
@@ -44,6 +45,18 @@ class TenderDimensions(BaseModel):
     lifecycle: str
     workflow: str
     legal: str
+
+
+class TenderPipelineSummary(BaseModel):
+    pipeline_stage: str = "none"
+    emd_amount_inr: float | None = None
+    emd_exempt: bool = False
+    pre_bid_meeting_at: datetime | None = None
+    assigned_owner: str | None = None
+    estimated_value_inr: float | None = None
+    quoted_value_inr: float | None = None
+    checklist_done: int = 0
+    checklist_total: int = len(CHECKLIST_KEYS)
 
 
 class Tender(BaseModel):
@@ -97,6 +110,7 @@ class Tender(BaseModel):
     review_under: UUID | None = None
     watchlist_buyer: str | None = None
     disposition_explanation: str = ""
+    pipeline: TenderPipelineSummary = Field(default_factory=TenderPipelineSummary)
 
 
 class Coverage(BaseModel):
@@ -579,6 +593,27 @@ def describe_tender(row, now):
     latest_job_code = data.pop("latest_job_code", None)
     host_blocked = bool(data.pop("host_blocked", False))
     has_automatic_source = bool(data.pop("has_automatic_source", True))
+    bt_pipeline_stage = data.pop("bt_pipeline_stage", None) or "none"
+    bt_emd_amount_inr = data.pop("bt_emd_amount_inr", None)
+    bt_emd_exempt = bool(data.pop("bt_emd_exempt", False))
+    bt_pre_bid_meeting_at = data.pop("bt_pre_bid_meeting_at", None)
+    bt_assigned_owner = data.pop("bt_assigned_owner", None)
+    bt_estimated_value_inr = data.pop("bt_estimated_value_inr", None)
+    bt_quoted_value_inr = data.pop("bt_quoted_value_inr", None)
+    bt_checklist_json = data.pop("bt_checklist_json", None)
+    if not isinstance(bt_checklist_json, dict):
+        bt_checklist_json = {}
+    pipeline_summary = TenderPipelineSummary(
+        pipeline_stage=bt_pipeline_stage,
+        emd_amount_inr=float(bt_emd_amount_inr) if bt_emd_amount_inr is not None else None,
+        emd_exempt=bt_emd_exempt,
+        pre_bid_meeting_at=bt_pre_bid_meeting_at,
+        assigned_owner=bt_assigned_owner,
+        estimated_value_inr=float(bt_estimated_value_inr) if bt_estimated_value_inr is not None else None,
+        quoted_value_inr=float(bt_quoted_value_inr) if bt_quoted_value_inr is not None else None,
+        checklist_done=sum(1 for key in CHECKLIST_KEYS if bool(bt_checklist_json.get(key, False))),
+        checklist_total=len(CHECKLIST_KEYS),
+    )
     auction = (
         (data["id"].upper().startswith("GEM/") and "/R/" in data["id"].upper())
         or bool(data.get("url") and RA_URL_PATTERN.match(data["url"]))
@@ -910,6 +945,7 @@ def describe_tender(row, now):
         deadline_verification=deadline,
         watchlist_buyer=watchlist_buyer,
         disposition_explanation=explanation,
+        pipeline=pipeline_summary,
     )
 
 
@@ -1102,12 +1138,21 @@ def read_tender_register(conn: Connection, *, tender_ids: list[UUID] | None = No
                    AND h.host = split_part(t.url, '/', 3)) AS host_blocked,
             (t.source_key = ANY(:auto_sources) OR EXISTS(
                 SELECT FROM source_observations o WHERE o.tender_id=t.id AND o.source_key = ANY(:auto_sources)
-            )) AS has_automatic_source
+            )) AS has_automatic_source,
+            coalesce(bt.pipeline_stage, 'none') AS bt_pipeline_stage,
+            bt.emd_amount_inr AS bt_emd_amount_inr,
+            coalesce(bt.emd_exempt, false) AS bt_emd_exempt,
+            bt.pre_bid_meeting_at AS bt_pre_bid_meeting_at,
+            bt.assigned_owner AS bt_assigned_owner,
+            bt.estimated_value_inr AS bt_estimated_value_inr,
+            bt.quoted_value_inr AS bt_quoted_value_inr,
+            coalesce(bt.checklist_json, '{{}}'::jsonb) AS bt_checklist_json
         {from_clause}
         LEFT JOIN active_tenders a ON a.id = t.id
         LEFT JOIN current_submission_windows w ON w.tender_id=t.id
         LEFT JOIN upcoming_tenders u ON u.id=t.id
         LEFT JOIN extensions x ON x.tender_id=t.id
+        LEFT JOIN tender_bid_tracking bt ON bt.tender_id = t.id
         {order_clause}
     """), params).mappings().all()
     return [describe_tender(row, now) for row in rows]
@@ -1122,6 +1167,7 @@ def read_tenders_page(
     status: str | None = None,
     source: str | None = None,
     region: str | None = None,
+    pipeline_stage: str | None = None,
     sort: Literal["closing_at", "published_at", "title", "source"] = "closing_at",
     order: Literal["asc", "desc"] = "asc",
 ) -> TenderPage:
@@ -1129,9 +1175,12 @@ def read_tenders_page(
     cleaned_status = (status or "").strip() or None
     cleaned_source = (source or "").strip() or None
     cleaned_region = (region or "").strip() or None
+    cleaned_pipeline_stage = (pipeline_stage or "").strip() or None
 
     if cleaned_status is not None and cleaned_status not in VALID_TENDER_STATUS_FILTERS:
         raise ValueError(f"Unsupported status filter: {cleaned_status}")
+    if cleaned_pipeline_stage is not None and cleaned_pipeline_stage not in VALID_PIPELINE_STAGE_FILTERS:
+        raise ValueError(f"Unsupported pipeline_stage filter: {cleaned_pipeline_stage}")
 
     matched_ids: list[UUID] | None = None
     if cleaned_q is not None:
@@ -1153,6 +1202,11 @@ def read_tenders_page(
             "WHERE tr.tender_id = t.id AND (tr.region_key = :region OR lower(r.label) = lower(:region)))"
         )
         params["region"] = cleaned_region
+    if cleaned_pipeline_stage == "active_pipeline":
+        clauses.append("bt.pipeline_stage IN ('shortlisted', 'preparing_docs', 'submitted')")
+    elif cleaned_pipeline_stage is not None:
+        clauses.append("coalesce(bt.pipeline_stage, 'none') = :pipeline_stage")
+        params["pipeline_stage"] = cleaned_pipeline_stage
 
     direction = "DESC" if order == "desc" else "ASC"
     order_sql = {
@@ -1162,9 +1216,10 @@ def read_tenders_page(
         "source": f"lower(s.name) {direction}, t.deadline ASC NULLS LAST, t.title ASC, t.id ASC",
     }[sort]
 
+    base_joins = "FROM tenders t JOIN sources s ON s.key = t.source_key LEFT JOIN tender_bid_tracking bt ON bt.tender_id = t.id"
     offset = (page - 1) * page_size
     if cleaned_status is None or cleaned_status in SQL_PAGING_STATUSES:
-        joins = "FROM tenders t JOIN sources s ON s.key = t.source_key"
+        joins = base_joins
         if cleaned_status == "discovered":
             clauses.append("t.review_state <> 'excluded'")
         elif cleaned_status == "excluded":
@@ -1189,13 +1244,13 @@ def read_tenders_page(
         return TenderPage(items=items, total=total, page=page, page_size=page_size, pages=pages)
 
     # Computed disposition/status filter: apply SQL pre-filters & ordering first so only
-    # candidate tenders matching q/source/region are enriched before slicing the requested page.
+    # candidate tenders matching q/source/region/pipeline_stage are enriched before slicing the requested page.
     if cleaned_status != "excluded":
         clauses.append("t.review_state <> 'excluded'")
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     candidate_ids = list(
         conn.execute(
-            text(f"SELECT t.id FROM tenders t JOIN sources s ON s.key = t.source_key {where_sql} ORDER BY {order_sql}"),
+            text(f"SELECT t.id {base_joins} {where_sql} ORDER BY {order_sql}"),
             params,
         ).scalars()
     )

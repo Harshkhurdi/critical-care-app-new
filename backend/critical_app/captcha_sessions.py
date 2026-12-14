@@ -156,6 +156,21 @@ ASSISTED_INSTITUTIONAL_ENTRY_URLS: dict[str, str] = {
     source_key: meta["entry_url"] for source_key, meta in ASSISTED_INSTITUTIONAL_PORTALS.items()
 }
 
+
+def list_assisted_institutional_portals() -> list[dict[str, Any]]:
+    """Return metadata for WAF/robots-gated institutional portals supporting on-demand interactive handoff."""
+    return [
+        {
+            "source_key": source_key,
+            "name": meta["display_name"],
+            "entry_url": meta["entry_url"],
+            "portal_home_url": meta.get("portal_home_url"),
+            "indirect_sources": list(meta["indirect_sources"]),
+            "reason": meta["block_reason"],
+        }
+        for source_key, meta in ASSISTED_INSTITUTIONAL_PORTALS.items()
+    ]
+
 # Disjoint partitioning scope between hbch-punjab (Sangrur / New Chandigarh Mullanpur) and central tmc.
 HBCH_PUNJAB_SCOPE = re.compile(
     r"\b(?:hbch\s*&?\s*rc\s*[/,-]?\s*(?:nc|new\s+chandigarh|mullanpur|sangrur|mohali|punjab)|"
@@ -1619,6 +1634,7 @@ def enrich_assistance_tasks(
         )
         enriched.append({
             **task,
+            "source_name": task.get("source_name") or task.get("name"),
             "session_state": session_state,
             "session_message": session_message,
             "session_updated_at": _iso_or_none(session_updated_at),
@@ -1726,6 +1742,144 @@ def _fetch_enriched_task(task_id: UUID) -> dict:
         if str(task["id"]) == str(task_id):
             return task
     raise HTTPException(404, "Manual assistance task not found.")
+
+
+def _ensure_assisted_portal_task(conn, source_key: str) -> UUID:
+    """Create or reuse an open scan_assistance task for a WAF-blocked institutional portal."""
+    meta = ASSISTED_INSTITUTIONAL_PORTALS.get(source_key)
+    if meta is None:
+        raise SessionMissing(f"Source '{source_key}' does not support on-demand interactive handoff.")
+
+    entry_url = meta["entry_url"]
+    display_name = meta["display_name"]
+    reason = meta["block_reason"]
+    host = (urlsplit(entry_url).hostname or "").strip().lower()
+    page_key = "interactive-check"
+
+    conn.execute("SELECT pg_advisory_xact_lock(712054309)")
+    conn.execute(
+        """INSERT INTO sources(key, name, url, status, detail)
+           VALUES (%s, %s, %s, 'unscanned', %s)
+           ON CONFLICT (key) DO NOTHING""",
+        (source_key, display_name, entry_url, reason),
+    )
+
+    existing = conn.execute(
+        """SELECT a.id
+           FROM scan_assistance a
+           JOIN scan_pages p USING (scan_id, source_key, page_key)
+           WHERE a.source_key = %s AND a.status = 'open'
+           ORDER BY a.detected_at DESC
+           LIMIT 1""",
+        (source_key,),
+    ).fetchone()
+    if existing:
+        return existing[0]
+
+    scan_row = conn.execute(
+        "SELECT id FROM scans ORDER BY started_at DESC, id DESC LIMIT 1"
+    ).fetchone()
+    if scan_row:
+        scan_id = scan_row[0]
+    else:
+        scan_id = conn.execute(
+            "INSERT INTO scans(mode, status, finished_at) VALUES ('quick', 'completed', clock_timestamp()) RETURNING id"
+        ).fetchone()[0]
+
+    conn.execute(
+        """INSERT INTO scan_sources(scan_id, source_key, supported)
+           VALUES (%s, %s, false)
+           ON CONFLICT (scan_id, source_key) DO NOTHING""",
+        (scan_id, source_key),
+    )
+    conn.execute(
+        "INSERT INTO scan_hosts(host) VALUES (%s) ON CONFLICT (host) DO NOTHING",
+        (host,),
+    )
+
+    existing_page = conn.execute(
+        """SELECT page_number FROM scan_pages
+           WHERE scan_id = %s AND source_key = %s AND page_key = %s""",
+        (scan_id, source_key, page_key),
+    ).fetchone()
+    if existing_page:
+        page_number = int(existing_page[0])
+        conn.execute(
+            """UPDATE scan_pages
+               SET url = %s, host = %s, status = 'failed', error_code = 'ACCESS_DENIED',
+                   detail = %s, completed_at = NULL, lease_token = NULL, lease_until = NULL, worker_id = NULL
+               WHERE scan_id = %s AND source_key = %s AND page_key = %s""",
+            (entry_url, host, reason, scan_id, source_key, page_key),
+        )
+    else:
+        page_number = int(
+            conn.execute(
+                """SELECT coalesce(max(page_number), 0) + 1
+                   FROM scan_pages WHERE scan_id = %s AND source_key = %s""",
+                (scan_id, source_key),
+            ).fetchone()[0]
+        )
+        conn.execute(
+            """INSERT INTO scan_pages(
+                   scan_id, source_key, page_key, page_number, url, host, status, error_code, detail
+               ) VALUES (%s, %s, %s, %s, %s, %s, 'failed', 'ACCESS_DENIED', %s)""",
+            (scan_id, source_key, page_key, page_number, entry_url, host, reason),
+        )
+
+    target_context = build_assisted_target_context(
+        source_key,
+        page_key,
+        page_number,
+        url=entry_url,
+        reason=reason,
+    )
+    if _has_captcha_session_columns(conn):
+        task_id = conn.execute(
+            """INSERT INTO scan_assistance(
+                   scan_id, source_key, page_key, reason, status,
+                   session_state, entry_url, target_context, session_updated_at, updated_at
+               ) VALUES (%s, %s, %s, %s, 'open', 'open', %s, %s, clock_timestamp(), clock_timestamp())
+               ON CONFLICT (scan_id, source_key, page_key) DO UPDATE
+               SET status = 'open',
+                   reason = EXCLUDED.reason,
+                   session_state = 'open',
+                   session_message = NULL,
+                   entry_url = EXCLUDED.entry_url,
+                   target_context = EXCLUDED.target_context,
+                   session_updated_at = clock_timestamp(),
+                   updated_at = clock_timestamp()
+               RETURNING id""",
+            (scan_id, source_key, page_key, reason, entry_url, Jsonb(target_context)),
+        ).fetchone()[0]
+    else:
+        task_id = conn.execute(
+            """INSERT INTO scan_assistance(scan_id, source_key, page_key, reason, status, updated_at)
+               VALUES (%s, %s, %s, %s, 'open', clock_timestamp())
+               ON CONFLICT (scan_id, source_key, page_key) DO UPDATE
+               SET status = 'open', reason = EXCLUDED.reason, updated_at = clock_timestamp()
+               RETURNING id""",
+            (scan_id, source_key, page_key, reason),
+        ).fetchone()[0]
+    return task_id
+
+
+@router.post("/assistance/sources/{source_key}/launch", dependencies=[Depends(_require_json)])
+def launch_assisted_portal_session(source_key: str, _body: EmptyBody | None = None):
+    if source_key not in ASSISTED_INSTITUTIONAL_PORTALS:
+        raise HTTPException(
+            404,
+            f"Source '{source_key}' does not support on-demand interactive handoff.",
+        )
+    try:
+        with transaction() as conn:
+            task_id = _ensure_assisted_portal_task(conn, source_key)
+            snapshot = _load_task_snapshot(conn, task_id)
+        SESSION_MANAGER.launch(snapshot)
+        return _fetch_enriched_task(task_id)
+    except (SessionMissing, ScanMissing) as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (SessionConflict, ScanConflict) as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.post("/assistance/{task_id}/launch-captcha", dependencies=[Depends(_require_json)])

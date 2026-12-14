@@ -34,7 +34,7 @@ def test_source_catalog_covers_all_adapters_and_removes_hijacked_domain():
     import source_catalog
 
     keys = [row[0] for row in source_catalog.SOURCES]
-    assert len(keys) == len(set(keys)) == 60
+    assert len(keys) == len(set(keys)) == 66
     assert set(ADAPTERS) <= set(keys)
     for key in (
         "hites", "aims-mohali", "aimss", "rpgmc-tanda", "aiims-jammu",
@@ -43,10 +43,12 @@ def test_source_catalog_covers_all_adapters_and_removes_hijacked_domain():
         "gmc-baramulla", "bps-gmc", "gmc-amritsar", "pgimer-chandigarh",
         "esic", "esic-punjab-chandigarh", "esic-haryana", "esic-baddi",
         "esic-rudrapur", "phsc", "mamc-agroha",
+        "uttarakhand-medical-education", "gmc-almora", "gmc-srinagar-garhwal",
+        "becil", "hscc", "csir-csio", "iiser-mohali", "gmc-handwara", "gmc-rudrapur",
     ):
         assert key in keys
         assert key not in source_catalog.MANUAL_SOURCES
-    assert len(source_catalog.MANUAL_SOURCES) == 14
+    assert len(source_catalog.MANUAL_SOURCES) == 11
 
     catalog_text = (REPO_ROOT / "scripts" / "source_catalog.py").read_text(encoding="utf-8")
     assert "yspgmc.org" not in catalog_text.lower()
@@ -71,9 +73,9 @@ def test_source_catalog_seeding_is_idempotent_and_preserves_runtime_status(test_
     with scans.transaction() as conn:
         source_catalog.seed(conn)
         rows = dict(conn.execute("SELECT key, status FROM sources").fetchall())
-        assert len(rows) == 60
-        assert sum(status == "manual_only" for status in rows.values()) == 14
-        assert sum(status == "unscanned" for status in rows.values()) == 46
+        assert len(rows) == 66
+        assert sum(status == "manual_only" for status in rows.values()) == 11
+        assert sum(status == "unscanned" for status in rows.values()) == 55
         for key in ("hites", "aims-mohali", "aimss", "rpgmc-tanda", "aiims-jammu"):
             assert rows[key] == "unscanned"
 
