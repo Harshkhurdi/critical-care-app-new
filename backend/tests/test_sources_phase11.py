@@ -212,10 +212,18 @@ def test_phase11_82_requirement_matrix_and_source_invariants(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] >= "2026-12-02"
 
-    # Re-checked manual_only authorities stay strictly manual_only; HMSCL & HNBUMU promoted to shared_publication
-    for key in ("defence-eproc", "ireps", "gmc-kathua", "gmc-doda"):
-        assert audits[key]["classification"] == "manual_only"
-        assert audits[key]["checked_date"] >= "2026-12-02"
+    # IREPS stays strictly manual_only (robots.txt disallowed); defence-eproc is interactive_handoff;
+    # J&K shared authorities (GMC Kathua, GMC Doda, J&K District Hospitals) and HMSCL/HNBUMU are shared_publication
+    assert audits["ireps"]["classification"] == "manual_only"
+    assert audits["ireps"]["checked_date"] >= "2026-12-02"
+    assert audits["defence-eproc"]["classification"] == "blocked_by_portal"
+    assert audits["defence-eproc"]["coverage_mode"] == "interactive_handoff"
+    assert audits["defence-eproc"]["shared_with"] == "cppp"
+    for key in ("gmc-kathua", "gmc-doda", "jk-district-hospitals"):
+        assert audits[key]["classification"] == "shared_publication"
+        assert audits[key]["coverage_mode"] == "covered_via_shared_portal"
+        assert audits[key]["shared_with"] == "jk-etenders"
+        assert audits[key]["checked_date"] == "2026-12-14"
     for key in ("hmscl", "hnbumu"):
         assert audits[key]["classification"] == "shared_publication"
         assert audits[key]["checked_date"] == "2026-12-14"

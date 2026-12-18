@@ -17,6 +17,7 @@ import atexit
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
+from html.parser import HTMLParser
 from http.cookiejar import Cookie, CookieJar
 import logging
 import queue
@@ -41,7 +42,7 @@ from critical_app.adapters.browser_fetch import (
     is_chromium_available,
 )
 from critical_app.adapters.institutional_candidates import equipment_signals
-from critical_app.adapters.listings import stable_hash
+from critical_app.adapters.listings import ListingAdapter, stable_hash
 from critical_app.adapters.nic_organisations import (
     ORGANISATION_ALIASES,
     ORGANISATIONS,
@@ -51,16 +52,18 @@ from critical_app.adapters.nic_organisations import (
 from critical_app.adapters.nic_portal import (
     CLOSING_KEY,
     GEPNIC2X_PORTALS,
+    PORTALS,
     WEEK_KEY,
     build_captcha_target_context,
     clean_portal_entry_url,
     parse_closing,
+    parse_nic_home,
 )
 from critical_app.adapters.nic_tender_fields import TENDER_LABEL, listed_datetime
 from critical_app.adapters.public_http import has_captcha, is_waf_block_html
 from critical_app.adapters.punjab_institutions import extract_official_reference
-from critical_app.adapters.tables import PublicTable
-from critical_app.adapters.types import FetchedPage, FetchError, PageSpec
+from critical_app.adapters.tables import Cell
+from critical_app.adapters.types import FetchedPage, FetchError, PageSpec, PersistedPage
 from critical_app.scans import ScanConflict, ScanMissing, adapters, assistance_tasks, event, transaction
 from critical_app.scans_worker import _has_captcha_session_columns, commit_assisted_page
 
@@ -151,6 +154,24 @@ ASSISTED_INSTITUTIONAL_PORTALS: dict[str, dict[str, Any]] = {
         "tenders_nav_hints": ("Tenders", "Notices & Tenders", "Notices"),
         "indirect_sources": ("hp-etenders", "hll", "gem"),
         "use_chromium_default_ua": True,
+    },
+    "defence-eproc": {
+        "entry_url": "https://defproc.gov.in/nicgep/app",
+        "display_name": "Defence eProcurement",
+        "block_reason": (
+            "defproc.gov.in requires interactive CAPTCHA and a live human browser session "
+            "for tender search and notice retrieval."
+        ),
+        "tenders_nav_hints": (
+            "Tenders by Closing Date",
+            "Active Tenders",
+            "Latest Active Tenders",
+            "Tenders",
+        ),
+        "indirect_sources": ("cppp", "gem"),
+        "use_chromium_default_ua": True,
+        "portal_kind": "nic_gepnic",
+        "error_code": "CAPTCHA_REQUIRED",
     },
 }
 
@@ -350,6 +371,16 @@ def detect_captcha_page_state(
         if not captcha_present or changed_from_baseline:
             return "results_ready"
 
+    if (
+        not captcha_present
+        and (ASSISTED_INSTITUTIONAL_PORTALS.get(source_key) or {}).get("portal_kind") == "nic_gepnic"
+    ):
+        try:
+            if parse_nic_home(html, PageSpec("latest-home", 1, resolve_assisted_entry_url(source_key))):
+                return "results_ready"
+        except ValueError:
+            pass
+
     if target_kind == "institutional_waf_handoff" and not captcha_present:
         if _extract_institutional_handoff_notices(html, source_key=source_key, base_url=""):
             return "results_ready"
@@ -362,25 +393,59 @@ def detect_captcha_page_state(
     return "awaiting_captcha"
 
 
-class _AnyTableParser(PublicTable):
-    """Collect rows from every <table> on the page so GePNIC 2X and legacy tables parse cleanly."""
+class _AnyTableParser(HTMLParser):
+    """Collect rows from every <table> on the page (including nested layout tables)."""
 
     def __init__(self) -> None:
-        super().__init__("__any__")
-        self.tables: list[list[list[Any]]] = []
+        super().__init__()
+        self.tables: list[list[list[Cell]]] = []
+        self._stack: list[dict[str, Any]] = []
 
     def handle_starttag(self, tag, attrs):
-        if tag == "table" and not self.depth:
-            self.rows = []
-            self.closed = False
-            attrs = [*attrs, ("id", self.table_id)]
-        super().handle_starttag(tag, attrs)
+        if tag == "table":
+            self._stack.append({"rows": [], "row": None, "cell": None})
+            return
+        if not self._stack:
+            return
+        frame = self._stack[-1]
+        if tag == "tr":
+            frame["row"] = []
+            frame["cell"] = None
+        elif tag in {"td", "th"} and frame["row"] is not None:
+            frame["cell"] = Cell()
+        elif tag == "a" and frame["cell"] is not None:
+            href = dict(attrs).get("href")
+            if href:
+                frame["cell"].links.append(href)
+        elif tag == "br" and frame["cell"] is not None:
+            frame["cell"].parts.append(" ")
+
+    def handle_data(self, data):
+        if self._stack and self._stack[-1]["cell"] is not None:
+            self._stack[-1]["cell"].parts.append(data)
 
     def handle_endtag(self, tag):
-        was_one = tag == "table" and self.depth == 1
-        super().handle_endtag(tag)
-        if was_one and self.rows:
-            self.tables.append(list(self.rows))
+        if not self._stack:
+            return
+        if tag == "table":
+            frame = self._stack.pop()
+            if frame["cell"] is not None and frame["row"] is not None:
+                frame["row"].append(frame["cell"])
+            if frame["row"]:
+                frame["rows"].append(frame["row"])
+            if frame["rows"]:
+                self.tables.append(frame["rows"])
+            return
+        frame = self._stack[-1]
+        if tag in {"td", "th"} and frame["row"] is not None and frame["cell"] is not None:
+            frame["row"].append(frame["cell"])
+            frame["cell"] = None
+        elif tag == "tr" and frame["row"] is not None:
+            if frame["cell"] is not None:
+                frame["row"].append(frame["cell"])
+                frame["cell"] = None
+            frame["rows"].append(frame["row"])
+            frame["row"] = None
 
 
 def _extract_generic_nic_table_rows(html: str) -> list[dict]:
@@ -393,25 +458,36 @@ def _extract_generic_nic_table_rows(html: str) -> list[dict]:
     for table in parser.tables:
         if len(table) < 2:
             continue
-        header_cells = [cell.text.strip().lower() for cell in table[0]]
-        if not header_cells:
-            continue
-        title_idx = next(
-            (i for i, h in enumerate(header_cells) if "title" in h or "ref.no" in h or "tender id" in h),
-            None,
-        )
-        closing_idx = next(
-            (i for i, h in enumerate(header_cells) if "closing" in h),
-            None,
-        )
-        if title_idx is None or closing_idx is None:
+        header_row_idx = None
+        header_cells: list[str] = []
+        title_idx = None
+        closing_idx = None
+        for idx in range(min(3, len(table) - 1)):
+            candidate_headers = [cell.text.strip().lower() for cell in table[idx]]
+            if not candidate_headers:
+                continue
+            cand_title = next(
+                (i for i, h in enumerate(candidate_headers) if "title" in h or "ref.no" in h or "tender id" in h),
+                None,
+            )
+            cand_closing = next(
+                (i for i, h in enumerate(candidate_headers) if "closing" in h),
+                None,
+            )
+            if cand_title is not None and cand_closing is not None:
+                header_row_idx = idx
+                header_cells = candidate_headers
+                title_idx = cand_title
+                closing_idx = cand_closing
+                break
+        if header_row_idx is None or title_idx is None or closing_idx is None:
             continue
         pub_idx = next((i for i, h in enumerate(header_cells) if "published" in h), None)
         open_idx = next((i for i, h in enumerate(header_cells) if "opening" in h), None)
         org_idx = next((i for i, h in enumerate(header_cells) if "organisation" in h or "organization" in h), None)
         ref_idx = next((i for i, h in enumerate(header_cells) if "reference" in h and i != title_idx), None)
 
-        for row in table[1:]:
+        for row in table[header_row_idx + 1:]:
             if len(row) <= max(title_idx, closing_idx):
                 continue
             raw_title_cell = row[title_idx].text.strip()
@@ -430,6 +506,7 @@ def _extract_generic_nic_table_rows(html: str) -> list[dict]:
                 title, listed_ref, issuer_id = (part.strip() for part in match.groups())
                 reference = issuer_id or listed_ref or None
             else:
+                title = re.sub(r"^[0-9]+\.\s*", "", raw_title_cell)
                 listed_ref = row[ref_idx].text.strip() if ref_idx is not None and ref_idx < len(row) else None
                 reference = listed_ref or None
 
@@ -567,6 +644,38 @@ def _extract_institutional_handoff_notices(
     return notices
 
 
+def _build_generic_nic_notices(
+    rows: list[dict],
+    *,
+    source_key: str,
+    url: str,
+    organisation: str | None = None,
+) -> list[dict]:
+    """Convert extracted NIC / GePNIC table rows into standard ListingAdapter notice dicts."""
+    notices: list[dict] = []
+    seen: set[str] = set()
+    for item in rows:
+        identity = item["issuer_id"] or item["reference"] or f"{item['title']}:{item['closing']}"
+        key = stable_hash(source_key, identity)
+        if key in seen:
+            continue
+        seen.add(key)
+        notices.append({
+            "key": key,
+            "kind": "tender",
+            "reference": item["reference"],
+            "listed_reference": item["listed_reference"],
+            "listed_organisation": item["organisation"] or organisation,
+            "listing_title": item["title"],
+            "url": url,
+            **equipment_signals(item["title"], True),
+            "listed_published": item["published"],
+            "listed_closing": item["closing"],
+            "listed_opening": item["opening"],
+        })
+    return notices
+
+
 def parse_post_captcha_page(
     html: str,
     *,
@@ -578,17 +687,85 @@ def parse_post_captcha_page(
     encoded = html.encode("utf-8", errors="replace")
     fingerprint = sha256(encoded).hexdigest()
 
-    # 0. Handle WAF/robots-gated institutional handoff sessions cleanly.
-    if source_key in ASSISTED_INSTITUTIONAL_PORTALS or target_context.get("target_kind") == "institutional_waf_handoff":
+    # 0. Handle WAF/robots-gated institutional and NIC-backed interactive handoff sessions cleanly.
+    assisted_meta = ASSISTED_INSTITUTIONAL_PORTALS.get(source_key)
+    if assisted_meta is not None or target_context.get("target_kind") == "institutional_waf_handoff":
         if is_waf_block_html(html):
             raise FetchError("ACCESS_DENIED", "The institutional portal is still showing a WAF block page.")
+        clean_entry = resolve_assisted_entry_url(source_key, page_spec.url)
+        portal_url = clean_entry or page_spec.url
+        display_name = target_context.get("display_name") or (assisted_meta or {}).get("display_name") or source_key
+
+        # NIC GePNIC assisted portals (e.g. defence-eproc on defproc.gov.in) expose standard NIC
+        # results tables after CAPTCHA submission; prefer NIC extraction and fall back to institutional notices.
+        if (assisted_meta or {}).get("portal_kind") == "nic_gepnic":
+            nic_rows = _extract_generic_nic_table_rows(html)
+            if nic_rows:
+                notices = _build_generic_nic_notices(
+                    nic_rows,
+                    source_key=source_key,
+                    url=portal_url,
+                    organisation=target_context.get("organisation"),
+                )
+                return FetchedPage(
+                    notices,
+                    len(encoded),
+                    fingerprint,
+                    page_spec,
+                    reported_results=len(notices),
+                    scope_limit=f"Human-assisted NIC CAPTCHA capture for {display_name}.",
+                )
+            try:
+                home_notices = parse_nic_home(
+                    html, PageSpec(page_spec.key, page_spec.number, portal_url)
+                )
+            except ValueError:
+                home_notices = []
+            if home_notices:
+                return FetchedPage(
+                    home_notices,
+                    len(encoded),
+                    fingerprint,
+                    page_spec,
+                    reported_results=len(home_notices),
+                    scope_limit=f"Human-assisted NIC homepage capture for {display_name}.",
+                )
+            if has_captcha(html):
+                raise FetchError("CAPTCHA_REQUIRED", "The portal is still requesting human verification.")
+            notices = _extract_institutional_handoff_notices(
+                html,
+                source_key=source_key,
+                base_url=portal_url,
+            )
+            if notices:
+                return FetchedPage(
+                    notices,
+                    len(encoded),
+                    fingerprint,
+                    page_spec,
+                    reported_results=len(notices),
+                    scope_limit=f"Human-assisted headed-browser capture for {display_name}.",
+                )
+            if re.search(r"no\s+tenders?\s+found|no\s+records?\s+found|no\s+data\s+available", html, re.I):
+                return FetchedPage(
+                    [],
+                    len(encoded),
+                    fingerprint,
+                    page_spec,
+                    reported_results=0,
+                    scope_limit=f"Human-assisted check confirmed zero tenders for {display_name}.",
+                )
+            raise FetchError(
+                "PARSE_ERROR",
+                "No NIC tender results table or official tender notices were detected on the live page yet.",
+            )
+
         if has_captcha(html):
             raise FetchError("CAPTCHA_REQUIRED", "The institutional portal is still requesting human verification.")
-        clean_entry = resolve_assisted_entry_url(source_key, page_spec.url)
         notices = _extract_institutional_handoff_notices(
             html,
             source_key=source_key,
-            base_url=clean_entry or page_spec.url,
+            base_url=portal_url,
         )
         if notices:
             return FetchedPage(
@@ -597,10 +774,7 @@ def parse_post_captcha_page(
                 fingerprint,
                 page_spec,
                 reported_results=len(notices),
-                scope_limit=(
-                    f"Human-assisted headed-browser capture for "
-                    f"{target_context.get('display_name') or source_key}."
-                ),
+                scope_limit=f"Human-assisted headed-browser capture for {display_name}.",
             )
         if re.search(r"no\s+tenders?\s+found|no\s+records?\s+found|no\s+data\s+available", html, re.I):
             return FetchedPage(
@@ -609,10 +783,7 @@ def parse_post_captcha_page(
                 fingerprint,
                 page_spec,
                 reported_results=0,
-                scope_limit=(
-                    f"Human-assisted check confirmed zero tenders for "
-                    f"{target_context.get('display_name') or source_key}."
-                ),
+                scope_limit=f"Human-assisted check confirmed zero tenders for {display_name}.",
             )
         raise FetchError(
             "PARSE_ERROR",
@@ -620,7 +791,7 @@ def parse_post_captcha_page(
         )
 
     # 1. Try exact legacy NIC closing / week parsers when applicable.
-    if match := CLOSING_KEY.fullmatch(page_spec.key):
+    if source_key in PORTALS and (match := CLOSING_KEY.fullmatch(page_spec.key)):
         try:
             notices, _ = parse_closing(html, source_key, match[1], int(match[2]), weekly=False)
             return FetchedPage(
@@ -632,7 +803,7 @@ def parse_post_captcha_page(
             )
         except ValueError:
             pass
-    elif match := WEEK_KEY.fullmatch(page_spec.key):
+    elif source_key in PORTALS and (match := WEEK_KEY.fullmatch(page_spec.key)):
         try:
             notices, _ = parse_closing(html, source_key, match[1], int(match[2]), weekly=True)
             return FetchedPage(
@@ -671,26 +842,12 @@ def parse_post_captcha_page(
     rows = _extract_generic_nic_table_rows(html)
     clean_entry = resolve_assisted_entry_url(source_key, page_spec.url)
     if rows:
-        notices = []
-        seen: set[str] = set()
-        for item in rows:
-            identity = item["issuer_id"] or item["reference"] or f"{item['title']}:{item['closing']}"
-            key = stable_hash(source_key, identity)
-            if key in seen:
-                continue
-            seen.add(key)
-            notices.append({
-                "key": key,
-                "kind": "tender",
-                "reference": item["reference"],
-                "listed_reference": item["listed_reference"],
-                "listed_organisation": item["organisation"] or target_context.get("organisation"),
-                "url": clean_entry or page_spec.url,
-                **equipment_signals(item["title"], True),
-                "listed_published": item["published"],
-                "listed_closing": item["closing"],
-                "listed_opening": item["opening"],
-            })
+        notices = _build_generic_nic_notices(
+            rows,
+            source_key=source_key,
+            url=clean_entry or page_spec.url,
+            organisation=target_context.get("organisation"),
+        )
         return FetchedPage(
             notices,
             len(encoded),
@@ -1516,12 +1673,98 @@ def _default_persist_session_state(
             )
 
 
-def _default_persist_resolution(task: TaskSnapshot, fetched: FetchedPage):
-    adapter = adapters().get(task.source_key)
+def _ensure_assisted_source_row(conn, source_key: str) -> None:
+    """Ensure the sources catalog row exists for an assisted portal before writing observations/tenders."""
+    meta = ASSISTED_INSTITUTIONAL_PORTALS.get(source_key)
+    if meta is None:
+        return
+    conn.execute(
+        """INSERT INTO sources(key, name, url, status, detail)
+           VALUES (%s, %s, %s, 'unscanned', %s)
+           ON CONFLICT (key) DO NOTHING""",
+        (source_key, meta["display_name"], meta["entry_url"], meta["block_reason"]),
+    )
+
+
+class _AssistedPortalPersistenceAdapter(ListingAdapter):
+    """Persistence adapter for human-assisted interactive portals outside automated ADAPTERS."""
+
+    def __init__(self, source_key: str) -> None:
+        meta = ASSISTED_INSTITUTIONAL_PORTALS[source_key]
+        scope = (
+            f"Human-assisted interactive browser capture for {meta['display_name']}. "
+            "Individual tender documents and wider portal searches remain unverified until reviewed."
+        )
+        super().__init__(
+            source_key,
+            (),
+            lambda _html, _page: [],
+            "assisted-portal-handoff-v1",
+            scope,
+        )
+        self._meta = meta
+
+    def accepts_page(self, page: PageSpec | None) -> bool:
+        return page is not None and bool(page.key) and bool(page.url)
+
+    def fetch(self, page: PageSpec) -> FetchedPage:
+        raise FetchError(
+            "UNSUPPORTED_SOURCE",
+            f"Source '{self.source}' requires interactive browser handoff rather than automated fetch.",
+        )
+
+    def persist(self, connection, result: FetchedPage) -> PersistedPage:
+        _ensure_assisted_source_row(connection, self.source)
+        entry_url = self._meta["entry_url"]
+        page = result.page
+        if page is None or not re.match(r"^https?://", page.url or "", re.I):
+            page = PageSpec(
+                key=page.key if page is not None and page.key else "interactive-check",
+                number=page.number if page is not None and page.number > 0 else 1,
+                url=entry_url,
+            )
+        sanitized_notices: list[dict] = []
+        for notice in result.data:
+            row = dict(notice)
+            if not re.match(r"^https?://", str(row.get("url") or ""), re.I):
+                row["url"] = page.url
+            if not isinstance(row.get("categories"), list):
+                row["categories"] = []
+            ref = row.get("reference")
+            if isinstance(ref, str) and not ref.strip():
+                row["reference"] = None
+            sanitized_notices.append(row)
+        normalized = FetchedPage(
+            sanitized_notices,
+            result.byte_length,
+            result.content_fingerprint,
+            page,
+            result.followups,
+            result.reported_results,
+            result.scope_limit,
+        )
+        return super().persist(connection, normalized)
+
+
+def _persistence_adapter_for_source(source_key: str):
+    """Return the registered ListingAdapter or an assisted-portal persistence adapter."""
+    adapter = adapters().get(source_key)
+    if adapter is not None:
+        return adapter
+    if source_key in ASSISTED_INSTITUTIONAL_PORTALS:
+        return _AssistedPortalPersistenceAdapter(source_key)
+    return None
+
+
+def _default_persist_resolution(task: TaskSnapshot, fetched: FetchedPage) -> PersistedPage:
+    adapter = _persistence_adapter_for_source(task.source_key)
     if adapter is None:
         raise FetchError("UNSUPPORTED_SOURCE", f"No adapter registered for {task.source_key}.")
     with transaction() as conn:
-        return commit_assisted_page(
+        if task.source_key in ASSISTED_INSTITUTIONAL_PORTALS:
+            _ensure_assisted_source_row(conn, task.source_key)
+        task_uuid = UUID(task.task_id)
+        result = commit_assisted_page(
             conn,
             scan_id=task.scan_id,
             source_key=task.source_key,
@@ -1531,8 +1774,26 @@ def _default_persist_resolution(task: TaskSnapshot, fetched: FetchedPage):
             host=task.host,
             adapter=adapter,
             fetched=fetched,
-            task_id=UUID(task.task_id),
+            task_id=task_uuid,
         )
+        resolved_msg = (
+            f"Resolved via live CAPTCHA session: committed {result.observation_count} observation(s) "
+            f"and {result.candidates} candidate(s)."
+        )
+        if _has_captcha_session_columns(conn):
+            conn.execute(
+                """UPDATE scan_assistance
+                   SET status='resolved', session_state='resolved', session_message=%s,
+                       session_updated_at=clock_timestamp(), updated_at=clock_timestamp()
+                   WHERE id=%s""",
+                (resolved_msg, task_uuid),
+            )
+        else:
+            conn.execute(
+                "UPDATE scan_assistance SET status='resolved', updated_at=clock_timestamp() WHERE id=%s",
+                (task_uuid,),
+            )
+        return result
 
 
 def _load_task_snapshot(conn, task_id: UUID) -> TaskSnapshot:
@@ -1765,18 +2026,13 @@ def _ensure_assisted_portal_task(conn, source_key: str) -> UUID:
         raise SessionMissing(f"Source '{source_key}' does not support on-demand interactive handoff.")
 
     entry_url = meta["entry_url"]
-    display_name = meta["display_name"]
     reason = meta["block_reason"]
+    error_code = str(meta.get("error_code") or "ACCESS_DENIED")
     host = (urlsplit(entry_url).hostname or "").strip().lower()
     page_key = "interactive-check"
 
     conn.execute("SELECT pg_advisory_xact_lock(712054309)")
-    conn.execute(
-        """INSERT INTO sources(key, name, url, status, detail)
-           VALUES (%s, %s, %s, 'unscanned', %s)
-           ON CONFLICT (key) DO NOTHING""",
-        (source_key, display_name, entry_url, reason),
-    )
+    _ensure_assisted_source_row(conn, source_key)
 
     existing = conn.execute(
         """SELECT a.id
@@ -1820,10 +2076,10 @@ def _ensure_assisted_portal_task(conn, source_key: str) -> UUID:
         page_number = int(existing_page[0])
         conn.execute(
             """UPDATE scan_pages
-               SET url = %s, host = %s, status = 'failed', error_code = 'ACCESS_DENIED',
+               SET url = %s, host = %s, status = 'failed', error_code = %s,
                    detail = %s, completed_at = NULL, lease_token = NULL, lease_until = NULL, worker_id = NULL
                WHERE scan_id = %s AND source_key = %s AND page_key = %s""",
-            (entry_url, host, reason, scan_id, source_key, page_key),
+            (entry_url, host, error_code, reason, scan_id, source_key, page_key),
         )
     else:
         page_number = int(
@@ -1836,8 +2092,8 @@ def _ensure_assisted_portal_task(conn, source_key: str) -> UUID:
         conn.execute(
             """INSERT INTO scan_pages(
                    scan_id, source_key, page_key, page_number, url, host, status, error_code, detail
-               ) VALUES (%s, %s, %s, %s, %s, %s, 'failed', 'ACCESS_DENIED', %s)""",
-            (scan_id, source_key, page_key, page_number, entry_url, host, reason),
+               ) VALUES (%s, %s, %s, %s, %s, %s, 'failed', %s, %s)""",
+            (scan_id, source_key, page_key, page_number, entry_url, host, error_code, reason),
         )
 
     target_context = build_assisted_target_context(

@@ -108,7 +108,7 @@ def test_compute_transient_backoff_scales_exponentially_with_bounded_jitter():
     ) == 180.0
 
 
-def test_list_assisted_institutional_portals_exposes_all_five_waf_portals():
+def test_list_assisted_institutional_portals_exposes_all_six_assisted_portals():
     portals = cs.list_assisted_institutional_portals()
     keys = [p["source_key"] for p in portals]
     assert keys == [
@@ -117,6 +117,7 @@ def test_list_assisted_institutional_portals_exposes_all_five_waf_portals():
         "hbch-punjab",
         "nhm-himachal",
         "himachal-district-hospitals",
+        "defence-eproc",
     ]
     for portal in portals:
         assert set(portal.keys()) == {
@@ -487,18 +488,19 @@ def test_on_demand_assisted_portal_launch_and_assistance_catalog(test_schema, cl
     monkeypatch.setattr(cs, "SESSION_MANAGER", test_mgr)
 
     try:
-        # 1. GET /assistance returns all 5 assisted_portals even when scans table is empty
+        # 1. GET /assistance returns all 6 assisted_portals even when scans table is empty
         initial = client.get("/assistance")
         assert initial.status_code == 200, initial.text
         data = initial.json()
         assert data["tasks"] == []
-        assert len(data["assisted_portals"]) == 5
+        assert len(data["assisted_portals"]) == 6
         assert {p["source_key"] for p in data["assisted_portals"]} == {
             "gmch-sector32",
             "tmc",
             "hbch-punjab",
             "nhm-himachal",
             "himachal-district-hospitals",
+            "defence-eproc",
         }
 
         # 2. Unknown source returns 404; non-JSON returns 415
@@ -535,6 +537,6 @@ def test_on_demand_assisted_portal_launch_and_assistance_catalog(test_schema, cl
         # 5. POST /assistance/{task_id}/actions also returns assisted_portals
         deferred = client.post(f"/assistance/{task['id']}/actions", json={"action": "defer"})
         assert deferred.status_code == 200, deferred.text
-        assert len(deferred.json()["assisted_portals"]) == 5
+        assert len(deferred.json()["assisted_portals"]) == 6
     finally:
         test_mgr.shutdown_all()

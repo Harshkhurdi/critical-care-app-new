@@ -554,12 +554,186 @@ def test_ics_helpers_escaping_and_multibyte_folding():
     assert reconstructed == long_line
 
 
+def test_build_pipeline_ics_unit_includes_quoted_and_excludes_past_and_terminal():
+    """Unit test for build_pipeline_ics() that runs even without TEST_DATABASE_URL."""
+    now_utc = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+    t_short = uuid4()
+    t_prep = uuid4()
+    t_quoted = uuid4()
+    t_quoted_past = uuid4()
+    t_won = uuid4()
+    t_lost = uuid4()
+    t_no_bid = uuid4()
+
+    all_rows = [
+        {
+            "tender_id": t_short,
+            "bid_number": "GEM/2026/B/9001",
+            "title": "ICU Ventilator Shortlisted",
+            "institution": "AIIMS Bathinda",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9001",
+            "submission_closes_at": now_utc + timedelta(days=3),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "shortlisted",
+            "emd_amount_inr": 100000.0,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": None,
+            "pre_bid_location": None,
+        },
+        {
+            "tender_id": t_prep,
+            "bid_number": "GEM/2026/B/9002",
+            "title": "Patient Monitor Preparing Docs",
+            "institution": "PGIMER Chandigarh",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9002",
+            "submission_closes_at": now_utc + timedelta(days=4),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "preparing_docs",
+            "emd_amount_inr": None,
+            "emd_exempt": True,
+            "pre_bid_meeting_at": None,
+            "pre_bid_location": None,
+        },
+        {
+            "tender_id": t_quoted,
+            "bid_number": "HITES/2026/9003",
+            "title": "Defibrillator Quoted Upcoming",
+            "institution": "HMSCL Panchkula",
+            "url": "https://hllhites.com/tenders/9003",
+            "submission_closes_at": now_utc + timedelta(days=6),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "submitted",
+            "emd_amount_inr": 50000.0,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": now_utc + timedelta(days=2),
+            "pre_bid_location": "HITES Hall",
+        },
+        {
+            "tender_id": t_quoted_past,
+            "bid_number": "GEM/2026/B/9004",
+            "title": "Syringe Pump Quoted Past",
+            "institution": "IGMC Shimla",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9004",
+            "submission_closes_at": now_utc - timedelta(hours=2),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "submitted",
+            "emd_amount_inr": None,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": now_utc - timedelta(days=1),
+            "pre_bid_location": None,
+        },
+        {
+            "tender_id": t_won,
+            "bid_number": "GEM/2026/B/9005",
+            "title": "Won Tender",
+            "institution": "AIIMS Rishikesh",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9005",
+            "submission_closes_at": now_utc + timedelta(days=2),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "won",
+            "emd_amount_inr": None,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": now_utc + timedelta(days=1),
+            "pre_bid_location": None,
+        },
+        {
+            "tender_id": t_lost,
+            "bid_number": "GEM/2026/B/9006",
+            "title": "Lost Tender",
+            "institution": "GMC Patiala",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9006",
+            "submission_closes_at": now_utc + timedelta(days=2),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "lost",
+            "emd_amount_inr": None,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": None,
+            "pre_bid_location": None,
+        },
+        {
+            "tender_id": t_no_bid,
+            "bid_number": "GEM/2026/B/9007",
+            "title": "No Bid Tender",
+            "institution": "GMC Jammu",
+            "url": "https://bidplus.gem.gov.in/showbidDocument/9007",
+            "submission_closes_at": now_utc + timedelta(days=2),
+            "deadline": None,
+            "deadline_date": None,
+            "pipeline_stage": "no_bid",
+            "emd_amount_inr": None,
+            "emd_exempt": False,
+            "pre_bid_meeting_at": None,
+            "pre_bid_location": None,
+        },
+    ]
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _FakeConn:
+        def __init__(self):
+            self.last_sql = ""
+
+        def scalar(self, stmt):
+            assert "now()" in str(stmt)
+            return now_utc
+
+        def execute(self, stmt):
+            sql = str(stmt)
+            self.last_sql = sql
+            # Apply the SQL IN (...) filter faithfully
+            included_stages = set()
+            for stage in bid_pipeline.PIPELINE_STAGES:
+                if f"'{stage}'" in sql:
+                    included_stages.add(stage)
+            return _FakeResult([r for r in all_rows if r["pipeline_stage"] in included_stages])
+
+    conn = _FakeConn()
+    ics_text = bid_pipeline.build_pipeline_ics(conn)  # type: ignore[arg-type]
+    assert "'shortlisted'" in conn.last_sql
+    assert "'preparing_docs'" in conn.last_sql
+    assert "'submitted'" in conn.last_sql
+    for terminal in ("'won'", "'lost'", "'no_bid'"):
+        assert terminal not in conn.last_sql
+
+    lines = _unfold_ics_lines(ics_text)
+    assert lines.count("BEGIN:VEVENT") == 4
+    assert f"UID:deadline-{t_short}@criticalcare.local" in lines
+    assert f"UID:deadline-{t_prep}@criticalcare.local" in lines
+    assert f"UID:prebid-{t_quoted}@criticalcare.local" in lines
+    assert f"UID:deadline-{t_quoted}@criticalcare.local" in lines
+    assert f"UID:deadline-{t_quoted_past}@criticalcare.local" not in lines
+    assert f"UID:prebid-{t_quoted_past}@criticalcare.local" not in lines
+    for excluded in (t_won, t_lost, t_no_bid):
+        assert f"UID:deadline-{excluded}@criticalcare.local" not in lines
+        assert f"UID:prebid-{excluded}@criticalcare.local" not in lines
+
+    descriptions = [line for line in lines if line.startswith("DESCRIPTION:")]
+    assert any("Pipeline Stage: Shortlisted" in desc for desc in descriptions)
+    assert any("Pipeline Stage: Preparing Docs (preparing_docs)" in desc for desc in descriptions)
+    assert any("Pipeline Stage: Quoted (submitted)" in desc for desc in descriptions)
+
+
 def test_single_tender_and_pipeline_calendar_ics(test_schema, client):
     migrate()
     tids = _seed_tenders()
     t1 = tids["GEM/2026/B/7000001"]  # shortlisted, deadline +3d, pre-bid +1d
     t2 = tids["GEM/2026/B/7000002"]  # preparing_docs, deadline +5d
-    t3 = tids["HITES/2026/7003"]     # submitted (must NOT be in pipeline.ics)
+    t3 = tids["HITES/2026/7003"]     # submitted, deadline +12d (MUST be in pipeline.ics)
+    t4 = tids["GEM/2026/B/7000004"]  # won, deadline +2d (must NOT be in pipeline.ics)
     t5 = tids["GEM/2026/B/7000005"]  # shortlisted but past deadline (must NOT be in pipeline.ics)
     t6 = tids["HITES/2026/7006"]     # date-only deadline (+4d -> 17:00 IST)
 
@@ -595,6 +769,7 @@ def test_single_tender_and_pipeline_calendar_ics(test_schema, client):
     )
     client.patch(f"/tenders/{t2}/pipeline", json={"pipeline_stage": "preparing_docs", "emd_exempt": True})
     client.patch(f"/tenders/{t3}/pipeline", json={"pipeline_stage": "submitted"})
+    client.patch(f"/tenders/{t4}/pipeline", json={"pipeline_stage": "won"})
     client.patch(f"/tenders/{t5}/pipeline", json={"pipeline_stage": "shortlisted"})
 
     # Single tender .ics
@@ -643,19 +818,114 @@ def test_single_tender_and_pipeline_calendar_ics(test_schema, client):
     # 404 for unknown tender
     assert client.get(f"/tenders/{uuid4()}/calendar.ics").status_code == 404
 
-    # Pipeline bundle .ics: ONLY shortlisted + preparing_docs upcoming events
+    # Pipeline bundle .ics: shortlisted + preparing_docs + submitted upcoming events
     bundle = client.get("/pipeline/calendar.ics")
     assert bundle.status_code == 200
     assert bundle.headers["content-type"].startswith("text/calendar")
     assert 'filename="criticalcare-bid-pipeline.ics"' in bundle.headers["content-disposition"]
     blines = _unfold_ics_lines(bundle.text)
-    # Expected events: t1 pre-bid, t1 deadline, t2 deadline (3 events total; t3 submitted & t5 past excluded)
-    assert blines.count("BEGIN:VEVENT") == 3
+    # Expected events: t1 pre-bid, t1 deadline, t2 deadline, t3 deadline (4 events total; t4 won & t5 past excluded)
+    assert blines.count("BEGIN:VEVENT") == 4
     assert f"UID:prebid-{t1}@criticalcare.local" in blines
     assert f"UID:deadline-{t1}@criticalcare.local" in blines
     assert f"UID:deadline-{t2}@criticalcare.local" in blines
-    assert f"UID:deadline-{t3}@criticalcare.local" not in blines
+    assert f"UID:deadline-{t3}@criticalcare.local" in blines
+    assert f"UID:deadline-{t4}@criticalcare.local" not in blines
     assert f"UID:deadline-{t5}@criticalcare.local" not in blines
+
+
+def test_pipeline_ics_stage_inclusion_exclusion_and_quoted_events(test_schema, client):
+    """Verify pipeline .ics includes upcoming shortlisted, preparing_docs, and submitted (Quoted)
+    deadlines/pre-bids, excludes past submitted deadlines, and excludes won/lost/no_bid stages."""
+    migrate()
+    tids = _seed_tenders()
+    t1 = tids["GEM/2026/B/7000001"]  # +3d -> shortlisted (included)
+    t2 = tids["GEM/2026/B/7000002"]  # +5d -> preparing_docs (included)
+    t3 = tids["HITES/2026/7003"]     # +12d -> submitted / Quoted with upcoming deadline & pre-bid (included)
+    t4 = tids["GEM/2026/B/7000004"]  # +2d -> won with upcoming pre-bid (excluded)
+    t5 = tids["GEM/2026/B/7000005"]  # -2d -> submitted / Quoted with past deadline (excluded)
+    t6 = tids["HITES/2026/7006"]     # +4d -> no_bid with upcoming pre-bid (excluded)
+
+    # Seed one more upcoming tender for 'lost' stage exclusion check
+    with database_engine().begin() as conn:
+        t7 = conn.scalar(
+            text(
+                """
+                INSERT INTO tenders(
+                    identity_namespace, official_id, verified_reference, title, source_key, url,
+                    published, deadline, deadline_date,
+                    review_state, procurement_status, deadline_verified, verification_at,
+                    buyer, consignee
+                )
+                VALUES (
+                    'gem', 'GEM/2026/B/7000007', 'GEM/2026/B/7000007',
+                    'Lost Stage Upcoming Ventilator', 'gem',
+                    'https://bidplus.gem.gov.in/showbidDocument/7000007',
+                    now() - interval '1 day', now() + interval '6 days', (now() + interval '6 days')::date,
+                    'confirmed', 'open', true, now(), 'AIIMS Bilaspur', 'AIIMS Bilaspur'
+                )
+                RETURNING id
+                """
+            )
+        )
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    quoted_prebid = now + timedelta(days=2, hours=2)
+    past_prebid = now - timedelta(days=1)
+    future_prebid = now + timedelta(days=1, hours=4)
+
+    client.patch(f"/tenders/{t1}/pipeline", json={"pipeline_stage": "shortlisted"})
+    client.patch(f"/tenders/{t2}/pipeline", json={"pipeline_stage": "preparing_docs"})
+    client.patch(
+        f"/tenders/{t3}/pipeline",
+        json={
+            "pipeline_stage": "submitted",
+            "pre_bid_meeting_at": quoted_prebid.isoformat(),
+            "pre_bid_location": "HITES Conference Room",
+        },
+    )
+    client.patch(
+        f"/tenders/{t4}/pipeline",
+        json={"pipeline_stage": "won", "pre_bid_meeting_at": future_prebid.isoformat()},
+    )
+    client.patch(
+        f"/tenders/{t5}/pipeline",
+        json={"pipeline_stage": "submitted", "pre_bid_meeting_at": past_prebid.isoformat()},
+    )
+    client.patch(
+        f"/tenders/{t6}/pipeline",
+        json={"pipeline_stage": "no_bid", "pre_bid_meeting_at": future_prebid.isoformat()},
+    )
+    client.patch(
+        f"/tenders/{t7}/pipeline",
+        json={"pipeline_stage": "lost", "pre_bid_meeting_at": future_prebid.isoformat()},
+    )
+
+    bundle = client.get("/pipeline/calendar.ics")
+    assert bundle.status_code == 200
+    blines = _unfold_ics_lines(bundle.text)
+
+    # Expected VEVENTs: t1 deadline, t2 deadline, t3 prebid, t3 deadline (4 total)
+    assert blines.count("BEGIN:VEVENT") == 4
+    assert f"UID:deadline-{t1}@criticalcare.local" in blines
+    assert f"UID:deadline-{t2}@criticalcare.local" in blines
+    assert f"UID:prebid-{t3}@criticalcare.local" in blines
+    assert f"UID:deadline-{t3}@criticalcare.local" in blines
+
+    # Past submitted tender excluded
+    assert f"UID:deadline-{t5}@criticalcare.local" not in blines
+    assert f"UID:prebid-{t5}@criticalcare.local" not in blines
+
+    # Terminal stages (won, lost, no_bid) excluded even with upcoming deadlines/pre-bids
+    for excluded_id in (t4, t6, t7):
+        assert f"UID:deadline-{excluded_id}@criticalcare.local" not in blines
+        assert f"UID:prebid-{excluded_id}@criticalcare.local" not in blines
+
+    # Clear human-readable stage labels present in event descriptions
+    descriptions = [line for line in blines if line.startswith("DESCRIPTION:")]
+    assert any("Pipeline Stage: Shortlisted" in desc for desc in descriptions)
+    assert any("Pipeline Stage: Preparing Docs (preparing_docs)" in desc for desc in descriptions)
+    assert any("Pipeline Stage: Quoted (submitted)" in desc for desc in descriptions)
 
 
 # ------------------------------------------------------------------------------

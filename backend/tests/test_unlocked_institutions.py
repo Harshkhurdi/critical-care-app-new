@@ -385,9 +385,10 @@ def test_source_requirements_live_diagnostics_and_no_yspgmc_references():
     assert audits["ireps"]["classification"] == "manual_only"
     assert "ireps" not in ADAPTERS
     assert audits["gmsh-sector16"]["classification"] == "temporarily_unavailable"
-    for dead_key in ("gmc-doda", "gmc-kathua"):
-        assert audits[dead_key]["classification"] == "manual_only"
-        assert dead_key not in ADAPTERS
+    for jk_shared_key in ("gmc-doda", "gmc-kathua"):
+        assert audits[jk_shared_key]["classification"] == "shared_publication"
+        assert audits[jk_shared_key]["coverage_mode"] == "covered_via_shared_portal"
+        assert jk_shared_key not in ADAPTERS
 
     # Zero stale yspgmc.org references in source_requirements.py
     sr_text = Path(__file__).resolve().parents[1].joinpath("critical_app/source_requirements.py").read_text(encoding="utf-8")

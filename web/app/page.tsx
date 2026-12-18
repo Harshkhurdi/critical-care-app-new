@@ -13,10 +13,12 @@ import { Breakdown, SystemChecks } from "./components/SystemChecks";
 import { TendersView } from "./components/TendersView";
 import { TenderDetailDrawer } from "./components/TenderDetailDrawer";
 import { CoverageMatrix, SourceRequirements } from "./coverage-matrix";
-import { Badge, Panel, count, keyOf } from "./dashboard-ui";
+import { Badge, InlineBanner, Panel, TextLink, count, keyOf } from "./dashboard-ui";
 import { useHashState } from "./hooks/useHashState";
 import { usePolling } from "./hooks/usePolling";
 import {
+  ASSISTED_PORTAL_KEYS,
+  ApiError,
   PIPELINE_UPDATED_EVENT,
   fetchFullOverview,
   fetchHealth,
@@ -63,11 +65,51 @@ const targetRegions = [
 
 const EMPTY_TENDERS: Tender[] = [];
 const ACTIVE_SCAN_STATES = new Set(["queued", "running", "retrying", "pausing", "cancelling"]);
+const STARTUP_RETRY_DELAYS_MS = [1500, 2000, 3000, 4000, 5000, 5000] as const;
+
+const NON_FAILURE_SOURCE_STATUSES = new Set([
+  "covered_via_shared_portal",
+  "interactive_handoff",
+  "shared_publication",
+  "indirect_gem_nic",
+  "upstream_degraded",
+  "upstream_down",
+]);
+
+const UPSTREAM_DEGRADED_FALLBACK_KEYS = new Set([
+  "bbmb-nangal",
+  "gmsh-sector16",
+  "slbsgmch-nerchowk",
+  "gmc-anantnag",
+]);
+
+const BROKEN_SCAN_SOURCE_STATUSES = new Set([
+  "failed",
+  "error",
+  "unavailable",
+  "blocked",
+  "blocked_captcha",
+  "rate_limited",
+  "access_denied",
+]);
+
+const UPSTREAM_DEGRADED_DETAIL_RE =
+  /upstream|http\s*5\d\d|self-signed|expired\s+tls|ssl|unreachable|timed?\s*out|portal\s+down|503|502|500/i;
+
+function isTransientStartupError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof ApiError) {
+    return error.status === 502 || error.status === 503 || error.status === 504;
+  }
+  return error instanceof TypeError;
+}
 
 export default function Home() {
   const mainRef = useRef<HTMLElement>(null);
   const requestRef = useRef<AbortController | null>(null);
   const selectRequestRef = useRef<AbortController | null>(null);
+  const hasLoadedOverviewRef = useRef(false);
+  const startupRetryRef = useRef(0);
 
   const handleViewChange = useCallback(() => {
     mainRef.current?.focus({ preventScroll: true });
@@ -84,6 +126,8 @@ export default function Home() {
   const [pipelineSummary, setPipelineSummary] = useState<PipelineSummary | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [overviewError, setOverviewError] = useState(false);
+  const [startupRetryAttempt, setStartupRetryAttempt] = useState(0);
+  const [startupRetrying, setStartupRetrying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [lastChecked, setLastChecked] = useState<string | null>(null);
   const [openCaptchaOverride, setOpenCaptchaOverride] = useState<number | null>(null);
@@ -110,7 +154,6 @@ export default function Home() {
     if (requestRef.current !== controller) return;
 
     if (healthResult.status === "fulfilled") setHealth(healthResult.value);
-    if (overviewResult.status === "fulfilled") setOverview(overviewResult.value.overview);
     if (
       pipelineResult.status === "fulfilled" &&
       pipelineResult.value &&
@@ -118,14 +161,49 @@ export default function Home() {
     ) {
       setPipelineSummary(pipelineResult.value);
     }
-    setHealthError(healthResult.status === "rejected");
-    setOverviewError(overviewResult.status === "rejected");
+
+    if (overviewResult.status === "fulfilled") {
+      hasLoadedOverviewRef.current = true;
+      startupRetryRef.current = 0;
+      setStartupRetryAttempt(0);
+      setStartupRetrying(false);
+      setOverview(overviewResult.value.overview);
+      setOverviewError(false);
+      setHealthError(healthResult.status === "rejected");
+    } else if (
+      !hasLoadedOverviewRef.current &&
+      isTransientStartupError(overviewResult.reason) &&
+      startupRetryRef.current < STARTUP_RETRY_DELAYS_MS.length
+    ) {
+      const nextAttempt = startupRetryRef.current + 1;
+      startupRetryRef.current = nextAttempt;
+      setStartupRetryAttempt(nextAttempt);
+      setStartupRetrying(true);
+      setOverviewError(false);
+      setHealthError(
+        healthResult.status === "rejected" && !isTransientStartupError(healthResult.reason),
+      );
+    } else {
+      setStartupRetrying(false);
+      setOverviewError(true);
+      setHealthError(healthResult.status === "rejected");
+    }
 
     if (healthResult.status === "fulfilled" || overviewResult.status === "fulfilled") {
       setLastChecked(new Date().toISOString());
     }
     setLoading(false);
   }, []);
+
+  const handleManualRefresh = useCallback(() => {
+    if (!hasLoadedOverviewRef.current) {
+      startupRetryRef.current = 0;
+      setStartupRetryAttempt(0);
+      setStartupRetrying(false);
+    }
+    void refresh();
+    void scanWorkspace.refresh();
+  }, [refresh, scanWorkspace]);
 
   useEffect(() => {
     const stored = document.documentElement.dataset.theme;
@@ -169,14 +247,31 @@ export default function Home() {
   // Lightweight 30s KPI summary polling while tab is visible
   usePolling(refresh, 30_000, true);
 
-  // Quick retry on initial startup if backend is still booting
+  // Graceful startup retry with backoff while local PostgreSQL & API initialize
   useEffect(() => {
-    if (overview || loading) return;
+    if (overview || loading || !startupRetrying || startupRetryAttempt <= 0) return;
+    if (startupRetryAttempt > STARTUP_RETRY_DELAYS_MS.length) return;
+    const delayMs = STARTUP_RETRY_DELAYS_MS[startupRetryAttempt - 1] ?? 5000;
+    let onVisible: (() => void) | null = null;
     const timer = window.setTimeout(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [overview, loading, refresh]);
+      if (document.visibilityState === "visible") {
+        void refresh();
+      } else {
+        onVisible = () => {
+          if (document.visibilityState === "visible") {
+            if (onVisible) document.removeEventListener("visibilitychange", onVisible);
+            onVisible = null;
+            void refresh();
+          }
+        };
+        document.addEventListener("visibilitychange", onVisible);
+      }
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      if (onVisible) document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [overview, loading, startupRetrying, startupRetryAttempt, refresh]);
 
   function changeTheme(value: string) {
     setTheme(value);
@@ -200,7 +295,8 @@ export default function Home() {
       }
     : overview?.scan ?? (overview?.scan_status ? { status: overview.scan_status } : null);
 
-  const unavailable = loading && !lastChecked ? "Loading local records" : "Count unavailable";
+  const unavailable =
+    (loading || startupRetrying) && !lastChecked ? "Loading local records" : "Count unavailable";
 
   const categories: EquipmentDimension[] = useMemo(
     () =>
@@ -223,30 +319,79 @@ export default function Home() {
   const openCaptchaCount = openCaptchaOverride ?? captcha ?? 0;
   const activeScanRunning = Boolean(scan?.status && ACTIVE_SCAN_STATES.has(keyOf(scan.status)));
 
-  const registerState: RegisterState = overviewError
-    ? overview
-      ? "stale"
-      : "unavailable"
-    : overview
-      ? "ready"
-      : "loading";
+  const isStartupWaiting = startupRetrying && !overview;
+
+  const registerState: RegisterState = isStartupWaiting
+    ? "loading"
+    : overviewError
+      ? overview
+        ? "stale"
+        : "unavailable"
+      : overview
+        ? "ready"
+        : "loading";
+
+  const nonFailureSourceKeys = useMemo(() => {
+    const keys = new Set<string>(UPSTREAM_DEGRADED_FALLBACK_KEYS);
+    for (const source of sources) {
+      const statusKey = keyOf(source.status);
+      if (
+        NON_FAILURE_SOURCE_STATUSES.has(statusKey) ||
+        ASSISTED_PORTAL_KEYS.has(source.key)
+      ) {
+        keys.add(source.key);
+      }
+    }
+    return keys;
+  }, [sources]);
+
+  const upstreamDegradedSources = useMemo(
+    () =>
+      sources.filter((source) => {
+        const statusKey = keyOf(source.status);
+        if (statusKey === "upstream_degraded" || statusKey === "upstream_down") {
+          return true;
+        }
+        return (
+          UPSTREAM_DEGRADED_FALLBACK_KEYS.has(source.key) &&
+          (BROKEN_SCAN_SOURCE_STATUSES.has(statusKey) ||
+            statusKey === "degraded" ||
+            UPSTREAM_DEGRADED_DETAIL_RE.test(source.detail ?? ""))
+        );
+      }),
+    [sources],
+  );
+
+  const nonFailureFailedInOverview = useMemo(
+    () =>
+      sources.filter(
+        (source) =>
+          nonFailureSourceKeys.has(source.key) &&
+          BROKEN_SCAN_SOURCE_STATUSES.has(keyOf(source.status)),
+      ).length,
+    [sources, nonFailureSourceKeys],
+  );
+
+  const localFailures =
+    failures == null ? null : Math.max(0, failures - nonFailureFailedInOverview);
+
+  const hasLiveScanSourceIssues = Boolean(
+    liveScan?.sources.some((source) => {
+      const statusKey = keyOf(source.status);
+      if (
+        NON_FAILURE_SOURCE_STATUSES.has(statusKey) ||
+        nonFailureSourceKeys.has(source.key)
+      ) {
+        return false;
+      }
+      return BROKEN_SCAN_SOURCE_STATUSES.has(statusKey);
+    }),
+  );
 
   const hasSourceIssues =
-    (failures ?? 0) > 0 ||
+    (localFailures ?? 0) > 0 ||
     (captcha ?? 0) > 0 ||
-    Boolean(
-      liveScan?.sources.some((source) =>
-        [
-          "failed",
-          "error",
-          "unavailable",
-          "blocked",
-          "blocked_captcha",
-          "rate_limited",
-          "access_denied",
-        ].includes(keyOf(source.status)),
-      ),
-    );
+    hasLiveScanSourceIssues;
 
   const tenderLabelMap = useMemo(
     () => new Map(tenders.flatMap((tender) => (tender.key ? [[tender.key, tender.title] as const] : []))),
@@ -479,17 +624,27 @@ export default function Home() {
       break;
     default:
       content = (
-        <OverviewView
-          overview={overview}
-          health={health}
-          scan={scan}
-          categories={categories}
-          regions={regions}
-          observedSources={observedSources}
-          failures={failures}
-          captcha={captcha}
-          unavailable={unavailable}
-        />
+        <>
+          {upstreamDegradedSources.length > 0 ? (
+            <InlineBanner
+              tone="info"
+              title={`Upstream portal outages (${count(upstreamDegradedSources.length)}) — monitored via shared portals`}
+              detail={`${upstreamDegradedSources.map((source) => source.name).join(", ")} currently report upstream site issues. Their procurement notices continue to be monitored via GeM and state eTenders.`}
+              action={<TextLink to="coverage">View coverage details</TextLink>}
+            />
+          ) : null}
+          <OverviewView
+            overview={overview}
+            health={health}
+            scan={scan}
+            categories={categories}
+            regions={regions}
+            observedSources={observedSources}
+            failures={localFailures}
+            captcha={captcha}
+            unavailable={unavailable}
+          />
+        </>
       );
   }
 
@@ -510,9 +665,9 @@ export default function Home() {
   return (
     <NavigationShell
       view={view}
-      health={health}
-      healthError={healthError}
-      overviewError={overviewError}
+      health={isStartupWaiting && health?.status === "degraded" ? null : health}
+      healthError={isStartupWaiting ? false : healthError}
+      overviewError={isStartupWaiting ? false : overviewError}
       hasOverview={Boolean(overview)}
       loading={loading}
       lastChecked={lastChecked}
@@ -521,16 +676,22 @@ export default function Home() {
       reviewCount={overview?.counts?.review}
       pipelineActiveCount={pipelineSummary?.active_count ?? null}
       mainRef={mainRef}
-      onRefresh={() => {
-        void refresh();
-        void scanWorkspace.refresh();
-      }}
+      onRefresh={handleManualRefresh}
       onChangeTheme={changeTheme}
     >
+      {isStartupWaiting ? (
+        <InlineBanner
+          tone="info"
+          title={`Waiting for local PostgreSQL & API startup… (attempt ${startupRetryAttempt}/${STARTUP_RETRY_DELAYS_MS.length})`}
+          detail="Local services are still initializing. The dashboard will load automatically as soon as PostgreSQL and the API respond."
+          onRetry={handleManualRefresh}
+          retryLabel="Retry now"
+        />
+      ) : null}
       {canRenderWithoutOverview ? (
         content
       ) : (
-        <Panel title={loading ? "Starting CriticalCare" : "Local service readiness"}>
+        <Panel title={loading || isStartupWaiting ? "Starting CriticalCare" : "Local service readiness"}>
           <ul className="checks">
             <li>
               <div>

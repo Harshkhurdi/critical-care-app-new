@@ -565,11 +565,18 @@ def test_alembic_single_head_linear_chain_and_source_catalog():
         sys.path.insert(0, scripts_dir)
     import source_catalog
 
-    assert len(source_catalog.SOURCES) == 66
+    assert len(source_catalog.SOURCES) == 67
     assert len(ADAPTERS) == 55
-    assert len(source_catalog.MANUAL_SOURCES) == 11
-    assert set(ADAPTERS) | set(source_catalog.MANUAL_SOURCES) == {s[0] for s in source_catalog.SOURCES}
-    assert set(ADAPTERS).isdisjoint(set(source_catalog.MANUAL_SOURCES))
+    assert len(source_catalog.MANUAL_SOURCES) == 0
+    assert len(source_catalog.SHARED_PORTAL_SOURCES) == 10
+    assert len(source_catalog.INTERACTIVE_HANDOFF_SOURCES) == 2
+    non_adapter_seeded = (
+        set(source_catalog.SHARED_PORTAL_SOURCES)
+        | set(source_catalog.INTERACTIVE_HANDOFF_SOURCES)
+        | set(source_catalog.MANUAL_SOURCES)
+    )
+    assert set(ADAPTERS) | non_adapter_seeded == {s[0] for s in source_catalog.SOURCES}
+    assert set(ADAPTERS).isdisjoint(non_adapter_seeded)
 
 
 def test_security_middleware_and_no_tls_weakening(client):

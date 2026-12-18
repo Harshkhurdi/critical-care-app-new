@@ -34,7 +34,7 @@ def test_source_catalog_covers_all_adapters_and_removes_hijacked_domain():
     import source_catalog
 
     keys = [row[0] for row in source_catalog.SOURCES]
-    assert len(keys) == len(set(keys)) == 66
+    assert len(keys) == len(set(keys)) == 67
     assert set(ADAPTERS) <= set(keys)
     for key in (
         "hites", "aims-mohali", "aimss", "rpgmc-tanda", "aiims-jammu",
@@ -48,7 +48,10 @@ def test_source_catalog_covers_all_adapters_and_removes_hijacked_domain():
     ):
         assert key in keys
         assert key not in source_catalog.MANUAL_SOURCES
-    assert len(source_catalog.MANUAL_SOURCES) == 11
+    assert len(source_catalog.MANUAL_SOURCES) == 0
+    assert len(source_catalog.SHARED_PORTAL_SOURCES) == 10
+    assert len(source_catalog.INTERACTIVE_HANDOFF_SOURCES) == 2
+    assert "defence-eproc" in source_catalog.INTERACTIVE_HANDOFF_SOURCES
 
     catalog_text = (REPO_ROOT / "scripts" / "source_catalog.py").read_text(encoding="utf-8")
     assert "yspgmc.org" not in catalog_text.lower()
@@ -73,8 +76,10 @@ def test_source_catalog_seeding_is_idempotent_and_preserves_runtime_status(test_
     with scans.transaction() as conn:
         source_catalog.seed(conn)
         rows = dict(conn.execute("SELECT key, status FROM sources").fetchall())
-        assert len(rows) == 66
-        assert sum(status == "manual_only" for status in rows.values()) == 11
+        assert len(rows) == 67
+        assert sum(status == "manual_only" for status in rows.values()) == 0
+        assert sum(status == "covered_via_shared_portal" for status in rows.values()) == 10
+        assert sum(status == "interactive_handoff" for status in rows.values()) == 2
         assert sum(status == "unscanned" for status in rows.values()) == 55
         for key in ("hites", "aims-mohali", "aimss", "rpgmc-tanda", "aiims-jammu"):
             assert rows[key] == "unscanned"

@@ -276,11 +276,13 @@ def test_mamc_agroha_adapter_fetch_and_auto_verify_browser_document_route(monkey
         ("hbch-punjab", "https://tmc.gov.in/m_events/Events/Tenders", "cppp"),
         ("nhm-himachal", "https://nhm.hp.gov.in/", "hp-etenders"),
         ("himachal-district-hospitals", "https://dduzhshimla.hp.gov.in/", "hp-etenders"),
+        ("defence-eproc", "https://defproc.gov.in/nicgep/app", "cppp"),
     ],
 )
 def test_assisted_institutional_portals_registration(source_key, expected_entry, expected_indirect):
     assert source_key in cs.ASSISTED_INSTITUTIONAL_ENTRY_URLS
     assert source_key in cs.ASSISTED_INSTITUTIONAL_PORTALS
+    assert cs.ASSISTED_INSTITUTIONAL_PORTALS[source_key]["use_chromium_default_ua"] is True
 
     entry = cs.resolve_assisted_entry_url(
         source_key,
@@ -296,6 +298,218 @@ def test_assisted_institutional_portals_registration(source_key, expected_entry,
     assert expected_indirect in ctx["indirect_sources"]
     assert "gem" in ctx["indirect_sources"]
     assert ctx["tenders_nav_hints"]
+
+    listed = {p["source_key"]: p for p in cs.list_assisted_institutional_portals()}
+    assert source_key in listed
+    assert listed[source_key]["entry_url"] == expected_entry
+    assert expected_indirect in listed[source_key]["indirect_sources"]
+    assert listed[source_key]["name"]
+    assert listed[source_key]["reason"]
+
+
+def test_list_assisted_institutional_portals_includes_defence_eproc():
+    portals = cs.list_assisted_institutional_portals()
+    by_key = {p["source_key"]: p for p in portals}
+    assert {
+        "gmch-sector32",
+        "tmc",
+        "hbch-punjab",
+        "nhm-himachal",
+        "himachal-district-hospitals",
+        "defence-eproc",
+    } <= set(by_key.keys())
+
+    defence = by_key["defence-eproc"]
+    assert defence["name"] == "Defence eProcurement"
+    assert defence["entry_url"] == "https://defproc.gov.in/nicgep/app"
+    assert defence["indirect_sources"] == ["cppp", "gem"]
+    assert "defproc.gov.in" in defence["reason"].lower()
+    assert "Tenders by Closing Date" in cs.ASSISTED_INSTITUTIONAL_PORTALS["defence-eproc"]["tenders_nav_hints"]
+
+
+def test_defence_eproc_parse_nic_gepnic_results_table_and_fallbacks():
+    nested_nic_results_html = """
+    <html><body>
+      <table class="layout_shell">
+        <tr><td>
+          <form>
+            <input id="captchaText" name="captchaText" placeholder="Enter Captcha" type="text">
+          </form>
+          <table id="table" class="list_table">
+            <tr class="list_header"><td colspan="6">Tenders by Closing Date</td></tr>
+            <tr>
+              <th>S.No</th>
+              <th>e-Published Date</th>
+              <th>Bid Submission Closing Date</th>
+              <th>Tender Opening Date</th>
+              <th>Title and Ref.No./Tender ID</th>
+              <th>Organisation Chain</th>
+            </tr>
+            <tr>
+              <td>1.</td>
+              <td>12-Dec-2026 09:00 AM</td>
+              <td>24-Dec-2026 05:00 PM</td>
+              <td>25-Dec-2026 11:00 AM</td>
+              <td><a href="/nicgep/app?page=FrontEndViewTender">[Supply of Portable ICU Ventilator and Biphasic Defibrillator][MOD/AFMS/2026/VENT/11][2026_IHQ_778899_1]</a></td>
+              <td>IHQ of MoD (Army)||Command Hospital Western Command Chandimandir</td>
+            </tr>
+            <tr>
+              <td>2.</td>
+              <td>12-Dec-2026 10:00 AM</td>
+              <td>26-Dec-2026 04:00 PM</td>
+              <td>27-Dec-2026 10:00 AM</td>
+              <td><a href="/nicgep/app?page=FrontEndViewTender">[Construction of Perimeter Wall][MES/2026/CW/08][2026_MES_778900_1]</a></td>
+              <td>Military Engineer Services||Chief Engineer Chandigarh Zone</td>
+            </tr>
+          </table>
+        </td></tr>
+      </table>
+    </body></html>
+    """
+    ctx = cs.build_assisted_target_context("defence-eproc", "interactive-check", 1)
+    page_spec = PageSpec("interactive-check", 1, "https://defproc.gov.in/nicgep/app")
+
+    # Even with the search form's CAPTCHA input still in the DOM above the results,
+    # a changed page containing a NIC results table is recognized as results_ready and parsed cleanly.
+    assert (
+        cs.detect_captcha_page_state(
+            nested_nic_results_html,
+            baseline_fingerprint="prior-baseline-fp",
+            target_kind=ctx["target_kind"],
+            source_key="defence-eproc",
+        )
+        == "results_ready"
+    )
+
+    fetched = cs.parse_post_captcha_page(
+        nested_nic_results_html,
+        source_key="defence-eproc",
+        page_spec=page_spec,
+        target_context=ctx,
+    )
+    assert fetched.reported_results == 2
+    assert len(fetched.data) == 2
+
+    med = fetched.data[0]
+    assert med["reference"] == "2026_IHQ_778899_1"
+    assert med["listed_reference"] == "MOD/AFMS/2026/VENT/11"
+    assert med["listing_title"] == "Supply of Portable ICU Ventilator and Biphasic Defibrillator"
+    assert med["listed_organisation"] == "IHQ of MoD (Army)||Command Hospital Western Command Chandimandir"
+    assert med["url"] == "https://defproc.gov.in/nicgep/app"
+    assert set(med["categories"]) == {"VENTILATORS", "DEFIBRILLATORS"}
+    assert med["listed_closing"] == "2026-12-24T17:00:00+05:30"
+
+    civil = fetched.data[1]
+    assert civil["reference"] == "2026_MES_778900_1"
+    assert civil["categories"] == []
+
+    # Fallback 1: legacy NIC activeTenders + activeCorrigendums homepage tables
+    nic_home_html = """
+    <html><body>
+      <table id="activeTenders">
+        <tr>
+          <td><a href="/nicgep/app?sp=1">1. Procurement of Multiparameter Patient Monitor for Military Hospital</a></td>
+          <td>MH/2026/MON/07</td>
+          <td>28-Dec-2026 05:00 PM</td>
+          <td>29-Dec-2026 11:00 AM</td>
+        </tr>
+      </table>
+      <table id="activeCorrigendums">
+        <tr>
+          <td><a href="/nicgep/app?sp=2">1. Corrigendum for Syringe Infusion Pump Tender</a></td>
+          <td>MH/2026/PUMP/02</td>
+          <td>28-Dec-2026 05:00 PM</td>
+          <td>29-Dec-2026 11:00 AM</td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    assert (
+        cs.detect_captcha_page_state(
+            nic_home_html,
+            target_kind=ctx["target_kind"],
+            source_key="defence-eproc",
+        )
+        == "results_ready"
+    )
+    home_fetched = cs.parse_post_captcha_page(
+        nic_home_html,
+        source_key="defence-eproc",
+        page_spec=page_spec,
+        target_context=ctx,
+    )
+    assert len(home_fetched.data) == 2
+    assert home_fetched.data[0]["categories"] == ["PATIENT_MONITORS"]
+    assert home_fetched.data[0]["reference"] == "MH/2026/MON/07"
+
+    # Fallback 2: zero-results confirmation
+    empty_html = '<html><body><span class="error">No Tenders found.</span></body></html>'
+    empty_fetched = cs.parse_post_captcha_page(
+        empty_html,
+        source_key="defence-eproc",
+        page_spec=page_spec,
+        target_context=ctx,
+    )
+    assert empty_fetched.data == []
+    assert empty_fetched.reported_results == 0
+
+    # Pending CAPTCHA with no results raises CAPTCHA_REQUIRED
+    captcha_only = '<html><body><form><input name="captchaText" placeholder="Enter Captcha"></form></body></html>'
+    with pytest.raises(FetchError) as exc_info:
+        cs.parse_post_captcha_page(
+            captcha_only,
+            source_key="defence-eproc",
+            page_spec=page_spec,
+            target_context=ctx,
+        )
+    assert exc_info.value.error_code == "CAPTCHA_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    "source_key",
+    [
+        "gmch-sector32",
+        "tmc",
+        "hbch-punjab",
+        "nhm-himachal",
+        "himachal-district-hospitals",
+        "defence-eproc",
+    ],
+)
+def test_assisted_portal_persistence_adapter_contract(source_key):
+    adapter = cs._persistence_adapter_for_source(source_key)
+    assert isinstance(adapter, cs._AssistedPortalPersistenceAdapter)
+    assert adapter.source == source_key
+    assert adapter.parser_version == "assisted-portal-handoff-v1"
+    entry_url = cs.ASSISTED_INSTITUTIONAL_ENTRY_URLS[source_key]
+    assert adapter.accepts_page(PageSpec("interactive-check", 1, entry_url)) is True
+    assert adapter.accepts_page(None) is False
+    with pytest.raises(FetchError) as exc_info:
+        adapter.fetch(PageSpec("interactive-check", 1, entry_url))
+    assert exc_info.value.error_code == "UNSUPPORTED_SOURCE"
+
+
+def test_unknown_source_still_raises_unsupported_source():
+    assert cs._persistence_adapter_for_source("nonexistent-portal") is None
+    task = cs.TaskSnapshot(
+        task_id=str(uuid4()),
+        scan_id=uuid4(),
+        source_key="nonexistent-portal",
+        page_key="interactive-check",
+        page_number=1,
+        page_url="https://example.invalid/",
+        host="example.invalid",
+        entry_url="https://example.invalid/",
+        target_context={"page_key": "interactive-check"},
+        reason="Unknown source",
+        status="open",
+    )
+    with pytest.raises(FetchError) as exc_info:
+        cs._default_persist_resolution(
+            task,
+            cs.FetchedPage([], 0, "abc", PageSpec("interactive-check", 1, "https://example.invalid/")),
+        )
+    assert exc_info.value.error_code == "UNSUPPORTED_SOURCE"
 
 
 def test_tmc_and_hbch_punjab_strict_disjoint_partitioning():

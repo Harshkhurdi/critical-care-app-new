@@ -350,7 +350,7 @@ RECONCILIATION_CANDIDATES_SQL = RECOVERY_STAGES_SQL + f"""
               AND s.state IN ('failed','partial','blocked')
               AND s.transient_attempts < :retry_limit
               AND {BULK_RETRY_STAGE_SQL}
-              AND s.url LIKE 'https://%'
+              AND (s.url LIKE 'https://%' OR s.url LIKE 'http://hsccltd.co.in/%' OR s.url LIKE 'http://www.hsccltd.co.in/%')
               AND h.block_code IS NULL
               AND (h.next_allowed IS NULL OR h.next_allowed <= now())
         ), candidates AS (

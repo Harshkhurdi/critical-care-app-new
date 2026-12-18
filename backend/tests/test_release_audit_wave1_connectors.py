@@ -44,7 +44,7 @@ def _repo_backend_critical_app() -> Path:
 
 def test_connector_and_registry_exact_counts_and_consistency():
     assert len(ADAPTERS) == 55
-    assert len(avs.AUTOMATIC_SOURCES) == 46
+    assert len(avs.AUTOMATIC_SOURCES) == 47
     required_keys = [key for group in REQUIRED.values() for key, _ in group]
     assert len(required_keys) == 93
     assert len(set(required_keys)) == 93
@@ -55,10 +55,10 @@ def test_connector_and_registry_exact_counts_and_consistency():
     assert len({q.key for q in gem.REGIONAL_QUERIES}) == 139
     assert len(gem.DEEP_SEARCH_TERMS) == 74
 
-    # All 46 AUTOMATIC_SOURCES are registered adapters; the remaining 9 adapters are
-    # the 8 NIC portals plus HTTP-only hscc (deliberately auto_documents=False).
+    # All 47 AUTOMATIC_SOURCES are registered adapters (including hscc with its narrowly
+    # allowlisted plain-HTTP PDF route); the remaining 8 adapters are the 8 NIC portals.
     assert set(avs.AUTOMATIC_SOURCES) <= set(ADAPTERS)
-    assert set(ADAPTERS) - set(avs.AUTOMATIC_SOURCES) == set(PORTALS) | {"hscc"}
+    assert set(ADAPTERS) - set(avs.AUTOMATIC_SOURCES) == set(PORTALS)
 
 
 def test_gem_dedup_sources_cover_all_non_nic_institutional_adapters_except_rishikesh():

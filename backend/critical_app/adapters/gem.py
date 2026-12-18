@@ -1,5 +1,6 @@
 """Public GeM All Bids and Advanced Search forms."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -10,11 +11,13 @@ from http.cookiejar import CookieJar
 import json
 import logging
 import os
+import random
 import re
 import ssl
-from time import monotonic
+import threading
+from time import monotonic, sleep as _time_sleep
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
@@ -37,6 +40,149 @@ log = logging.getLogger(__name__)
 # more generous timeouts than the generic public_http defaults (TLS remains strict).
 SOCKET_TIMEOUT = 12
 RESPONSE_TIMEOUT = 30
+
+# Exponential backoff with random jitter on GeM RemoteDisconnected / connection resets.
+_PUBLIC_HTTP_DEFAULT_BACKOFF = public_http.DISCONNECT_BACKOFF
+DISCONNECT_BACKOFF: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
+DISCONNECT_JITTER_RATIO = 0.25
+
+# Thread-safe session/CSRF cache TTL for GeM public search forms.
+SESSION_TTL_SECONDS = 480.0
+
+# Coordinated concurrency & inter-request pacing for GeM hosts shared between the
+# scan worker and the official-verification background thread.
+COORDINATED_GEM_HOSTS: frozenset[str] = frozenset({
+    "bidplus.gem.gov.in",
+    "bidplus-global.gem.gov.in",
+})
+GEM_HOST_MAX_CONCURRENCY = 1
+GEM_HOST_MIN_INTERVAL_SECONDS = 0.5
+
+
+class _HostGateState:
+    def __init__(self, max_concurrency: int) -> None:
+        self.semaphore = threading.BoundedSemaphore(max_concurrency)
+        self.lock = threading.Lock()
+        self.next_allowed = 0.0
+        self.max_concurrency = max_concurrency
+
+
+_HOST_GATES_LOCK = threading.Lock()
+_HOST_GATES: dict[str, _HostGateState] = {}
+_HOST_GATE_LOCAL = threading.local()
+_gate_sleep = _time_sleep
+
+
+def _normalize_gem_host(host_or_url: str | None) -> str:
+    if not host_or_url:
+        return ""
+    raw = host_or_url.strip()
+    if "://" in raw:
+        return (urlsplit(raw).hostname or "").strip().lower()
+    return raw.lower()
+
+
+def _effective_host_concurrency() -> int:
+    raw = os.getenv("CRITICALCARE_GEM_HOST_CONCURRENCY")
+    if raw is not None and raw.strip():
+        try:
+            parsed = int(raw.strip())
+            if parsed >= 1:
+                return parsed
+        except ValueError:
+            pass
+    return max(1, int(GEM_HOST_MAX_CONCURRENCY))
+
+
+def _effective_host_min_interval() -> float:
+    raw = os.getenv("CRITICALCARE_GEM_HOST_MIN_INTERVAL")
+    if raw is not None and raw.strip():
+        try:
+            parsed = float(raw.strip())
+            if parsed >= 0.0:
+                return parsed
+        except ValueError:
+            pass
+    return max(0.0, float(GEM_HOST_MIN_INTERVAL_SECONDS))
+
+
+def configure_gem_host_gate(
+    *,
+    max_concurrency: int | None = None,
+    min_interval: float | None = None,
+) -> None:
+    """Configure shared GeM per-host concurrency limit and minimum pacing interval."""
+    global GEM_HOST_MAX_CONCURRENCY, GEM_HOST_MIN_INTERVAL_SECONDS
+    if max_concurrency is not None:
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1.")
+        GEM_HOST_MAX_CONCURRENCY = int(max_concurrency)
+    if min_interval is not None:
+        if min_interval < 0.0:
+            raise ValueError("min_interval must be >= 0.0.")
+        GEM_HOST_MIN_INTERVAL_SECONDS = float(min_interval)
+    with _HOST_GATES_LOCK:
+        _HOST_GATES.clear()
+
+
+def reset_gem_host_gate() -> None:
+    """Clear per-host semaphore and pacing state (intended for tests)."""
+    with _HOST_GATES_LOCK:
+        _HOST_GATES.clear()
+
+
+@contextmanager
+def host_request_slot(host_or_url: str):
+    """Coordinate concurrency and inter-request spacing for shared GeM hosts.
+
+    Re-entrant per thread so nested worker -> adapter -> request_body calls never
+    deadlock while strictly serializing/limiting concurrent in-flight requests
+    between the scan worker and the official-verification background thread.
+    """
+    host = _normalize_gem_host(host_or_url)
+    if host not in COORDINATED_GEM_HOSTS:
+        yield
+        return
+
+    depths = getattr(_HOST_GATE_LOCAL, "depths", None)
+    if depths is None:
+        depths = {}
+        _HOST_GATE_LOCAL.depths = depths
+
+    if depths.get(host, 0) > 0:
+        depths[host] += 1
+        try:
+            yield
+        finally:
+            depths[host] -= 1
+        return
+
+    max_conc = _effective_host_concurrency()
+    min_interval = _effective_host_min_interval()
+    with _HOST_GATES_LOCK:
+        state = _HOST_GATES.get(host)
+        if state is None or state.max_concurrency != max_conc:
+            state = _HostGateState(max_conc)
+            _HOST_GATES[host] = state
+
+    state.semaphore.acquire()
+    depths[host] = 1
+    try:
+        if min_interval > 0:
+            with state.lock:
+                now = monotonic()
+                wait = max(0.0, state.next_allowed - now)
+                state.next_allowed = max(now, state.next_allowed) + min_interval
+            if wait > 0:
+                _gate_sleep(wait)
+        yield
+    finally:
+        depths[host] = 0
+        if min_interval > 0:
+            with state.lock:
+                now = monotonic()
+                state.next_allowed = max(state.next_allowed, now + min_interval)
+        state.semaphore.release()
 
 ORIGIN = "https://bidplus.gem.gov.in"
 LISTING = f"{ORIGIN}/all-bids"
@@ -555,54 +701,166 @@ def search_token(html: str) -> str:
     return token
 
 
+@dataclass
+class _CachedGemSession:
+    form_url: str
+    opener: object
+    cookie_jar: CookieJar | None
+    headers: dict[str, str]
+    html: str
+    token: str | None
+    created_at: float
+    transport_fns: tuple[object, object, object]
+    last_payload_sig: str | None = None
+
+
+_SESSION_CACHE_LOCK = threading.Lock()
+_SESSION_CACHE: dict[str, _CachedGemSession] = {}
+
+
+def _build_gem_opener(cookie_jar: CookieJar | None = None):
+    jar = cookie_jar if cookie_jar is not None else CookieJar()
+    opener = build_opener(
+        ProxyHandler({}),
+        HTTPSHandler(context=TLS_CONTEXT),
+        NoRedirect(),
+        HTTPCookieProcessor(jar),
+    )
+    opener._gem_cookie_jar = jar
+    return opener
+
+
+def _close_opener_quietly(opener) -> None:
+    close_fn = getattr(opener, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
+
+
+def _reset_gem_opener(opener):
+    """Discard a potentially broken opener/handler and build a fresh strict-TLS opener."""
+    jar = getattr(opener, "_gem_cookie_jar", None)
+    if jar is None:
+        return opener
+    _close_opener_quietly(opener)
+    return _build_gem_opener(jar)
+
+
+def clear_gem_session_cache() -> None:
+    """Discard all cached GeM form sessions, cookies, and openers."""
+    with _SESSION_CACHE_LOCK:
+        entries = list(_SESSION_CACHE.values())
+        _SESSION_CACHE.clear()
+    for entry in entries:
+        _close_opener_quietly(entry.opener)
+
+
+def _invalidate_gem_session(form_url: str, expected_entry: _CachedGemSession | None = None) -> None:
+    removed = None
+    with _SESSION_CACHE_LOCK:
+        current = _SESSION_CACHE.get(form_url)
+        if current is not None and (expected_entry is None or current is expected_entry):
+            removed = _SESSION_CACHE.pop(form_url, None)
+    if removed is not None:
+        _close_opener_quietly(removed.opener)
+
+
+def _invalidate_session_by_opener(opener) -> None:
+    removed: list[_CachedGemSession] = []
+    with _SESSION_CACHE_LOCK:
+        for key, entry in list(_SESSION_CACHE.items()):
+            if entry.opener is opener:
+                removed.append(_SESSION_CACHE.pop(key))
+    for entry in removed:
+        _close_opener_quietly(entry.opener)
+
+
+def _transport_fns() -> tuple[object, object, object]:
+    return (request_body, anonymous_form, public_search_session)
+
+
+def _same_transport(left: tuple[object, object, object], right: tuple[object, object, object]) -> bool:
+    return all(a is b for a, b in zip(left, right))
+
+
+def _disconnect_backoff_config() -> tuple[tuple[float, ...], bool]:
+    # Preserve deterministic test overrides that monkeypatch public_http.DISCONNECT_BACKOFF.
+    if public_http.DISCONNECT_BACKOFF != _PUBLIC_HTTP_DEFAULT_BACKOFF:
+        return public_http.DISCONNECT_BACKOFF, False
+    return DISCONNECT_BACKOFF, True
+
+
+def read_response_body(response, limit: int, deadline: float) -> bytes:
+    """Read and cleanly decompress gzip/deflate/identity GeM response bodies with byte limits."""
+    return read_body(response, limit, deadline)
+
+
 @measure("source_request")
 def request_body(opener, request: Request, allowed_types: set[str], *, empty_404=None) -> bytes:
     repeatable = request.data is None or isinstance(request.data, (bytes, bytearray))
-    delays = public_http.DISCONNECT_BACKOFF if repeatable else ()
-    for attempt in range(len(delays) + 1):
-        deadline = monotonic() + RESPONSE_TIMEOUT
-        try:
-            with opener.open(request, timeout=SOCKET_TIMEOUT) as response:
-                if response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    raise access_error(response, HTML_LIMIT, deadline, response.status)
-                if response.status != 200 or response.headers.get_content_type() not in allowed_types:
-                    raise FetchError("UNEXPECTED_RESPONSE", "GeM returned an unexpected response type.", http_status=response.status)
-                return read_body(response, HTML_LIMIT, deadline)
-        except HTTPError as response:
-            with response:
-                status = response.code
-                delay = retry_after(response.headers.get("Retry-After"))
-                if status == 429 or (status == 503 and delay is not None):
-                    raise FetchError("RATE_LIMITED", "GeM requested a pause.", http_status=status, retry_after_seconds=delay) from None
-                if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
-                    raise access_error(response, HTML_LIMIT, deadline, status) from None
-                if status == 404 and request.get_method() == "POST" and (
-                    request.full_url in {ADVANCED_SEARCH, SEARCH} or empty_404
+    base_delays, use_jitter = _disconnect_backoff_config()
+    delays = base_delays if repeatable else ()
+    active_opener = opener
+    disconnected = False
+    with host_request_slot(request.full_url):
+        for attempt in range(len(delays) + 1):
+            deadline = monotonic() + RESPONSE_TIMEOUT
+            try:
+                with active_opener.open(request, timeout=SOCKET_TIMEOUT) as response:
+                    if response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                        raise access_error(response, HTML_LIMIT, deadline, response.status)
+                    if response.status != 200 or response.headers.get_content_type() not in allowed_types:
+                        raise FetchError("UNEXPECTED_RESPONSE", "GeM returned an unexpected response type.", http_status=response.status)
+                    body = read_response_body(response, HTML_LIMIT, deadline)
+                    if disconnected:
+                        # Never keep a stale/reset opener in the session cache after a disconnect.
+                        _invalidate_session_by_opener(opener)
+                    return body
+            except HTTPError as response:
+                with response:
+                    status = response.code
+                    delay = retry_after(response.headers.get("Retry-After"))
+                    if status == 429 or (status == 503 and delay is not None):
+                        raise FetchError("RATE_LIMITED", "GeM requested a pause.", http_status=status, retry_after_seconds=delay) from None
+                    if status in {401, 403, 407, 451} or response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                        raise access_error(response, HTML_LIMIT, deadline, status) from None
+                    if status == 404 and request.get_method() == "POST" and (
+                        request.full_url in {ADVANCED_SEARCH, SEARCH} or empty_404
+                    ):
+                        body = read_response_body(response, HTML_LIMIT, deadline)
+                        if (empty_404 or is_empty_advanced_result)(body):
+                            if disconnected:
+                                _invalidate_session_by_opener(opener)
+                            return body
+                    if 300 <= status < 400:
+                        raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status) from None
+                    raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
+            except (URLError, OSError, HTTPException) as error:
+                if is_remote_disconnect(error):
+                    disconnected = True
+                    _invalidate_session_by_opener(opener)
+                    if attempt < len(delays):
+                        sleep_delay = float(delays[attempt])
+                        if use_jitter and sleep_delay > 0:
+                            sleep_delay += random.uniform(0.0, sleep_delay * DISCONNECT_JITTER_RATIO)
+                        public_http.sleep(sleep_delay)
+                        active_opener = _reset_gem_opener(active_opener)
+                        continue
+                if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
+                    getattr(error, "reason", None), ssl.SSLCertVerificationError
                 ):
-                    body = read_body(response, HTML_LIMIT, deadline)
-                    if (empty_404 or is_empty_advanced_result)(body):
-                        return body
-                if 300 <= status < 400:
-                    raise FetchError("REDIRECT_DISALLOWED", "GeM redirected the verified search.", http_status=status) from None
-                raise FetchError("HTTP_ERROR", "GeM returned an HTTP error.", http_status=status, retry_after_seconds=delay) from None
-        except (URLError, OSError, HTTPException) as error:
-            if is_remote_disconnect(error) and attempt < len(delays):
-                public_http.sleep(delays[attempt])
-                continue
-            if isinstance(error, ssl.SSLCertVerificationError) or isinstance(
-                getattr(error, "reason", None), ssl.SSLCertVerificationError
-            ):
-                raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the GeM TLS certificate.") from None
-            if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
-                raise FetchError("TIMEOUT", "GeM exceeded the request time limit.") from None
-            log.warning("GeM connection failed for %s (%s).", safe_target(request.full_url), error_type_name(error))
-            raise FetchError("NETWORK_ERROR", "The GeM connection failed.") from None
+                    raise FetchError("TLS_VERIFICATION_FAILED", "The system did not trust the GeM TLS certificate.") from None
+                if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+                    raise FetchError("TIMEOUT", "GeM exceeded the request time limit.") from None
+                log.warning("GeM connection failed for %s (%s).", safe_target(request.full_url), error_type_name(error))
+                raise FetchError("NETWORK_ERROR", "The GeM connection failed.") from None
 
 
 def anonymous_form(url):
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=TLS_CONTEXT), NoRedirect(),
-                          HTTPCookieProcessor(CookieJar()))
-    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    opener = _build_gem_opener()
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate"}
     body = request_body(opener, Request(url, headers={**headers, "Accept": "text/html"}), {"text/html"})
     try:
         html = body.decode("utf-8-sig")
@@ -616,6 +874,91 @@ def anonymous_form(url):
 def public_search_session():
     opener, headers, html = anonymous_form(LISTING)
     return opener, headers, html, search_token(html)
+
+
+def _acquire_cached_session(
+    form_url: str,
+    *,
+    payload_sig: str | None,
+    force_refresh: bool = False,
+) -> tuple[_CachedGemSession, bool]:
+    """Return a cached (entry, reused=True) GeM form session or acquire a fresh one."""
+    transport = _transport_fns()
+    stale: _CachedGemSession | None = None
+    if not force_refresh:
+        with _SESSION_CACHE_LOCK:
+            entry = _SESSION_CACHE.get(form_url)
+            if entry is not None:
+                valid = (
+                    _same_transport(entry.transport_fns, transport)
+                    and (monotonic() - entry.created_at) < SESSION_TTL_SECONDS
+                    and (payload_sig is None or entry.last_payload_sig != payload_sig)
+                )
+                if valid:
+                    return entry, True
+                stale = _SESSION_CACHE.pop(form_url, None)
+    else:
+        with _SESSION_CACHE_LOCK:
+            stale = _SESSION_CACHE.pop(form_url, None)
+    if stale is not None:
+        _close_opener_quietly(stale.opener)
+
+    if form_url == LISTING:
+        opener, headers, html, token = public_search_session()
+    else:
+        opener, headers, html = anonymous_form(form_url)
+        token = None
+
+    fresh = _CachedGemSession(
+        form_url=form_url,
+        opener=opener,
+        cookie_jar=getattr(opener, "_gem_cookie_jar", None),
+        headers=dict(headers),
+        html=html,
+        token=token,
+        created_at=monotonic(),
+        transport_fns=transport,
+    )
+    replaced: _CachedGemSession | None = None
+    with _SESSION_CACHE_LOCK:
+        replaced = _SESSION_CACHE.get(form_url)
+        _SESSION_CACHE[form_url] = fresh
+    if replaced is not None and replaced is not fresh:
+        _close_opener_quietly(replaced.opener)
+    return fresh, False
+
+
+def _is_csrf_or_session_error(body: bytes) -> bool:
+    if not body or is_empty_advanced_result(body):
+        return False
+    prefix = body[:4096].decode("utf-8", errors="ignore").lower()
+    if "the action you have requested is not allowed" in prefix:
+        return True
+    try:
+        parsed = json.loads(body)
+    except (UnicodeError, ValueError, RecursionError):
+        return False
+    if isinstance(parsed, dict) and parsed.get("status") == 0:
+        code = parsed.get("code")
+        msg = str(parsed.get("message") or "").lower()
+        if code in {403, 419} or any(
+            term in msg for term in ("csrf", "session expired", "invalid token", "token mismatch", "not allowed")
+        ):
+            return True
+    return False
+
+
+def _should_refresh_cached_session_on_error(error: BaseException) -> bool:
+    if is_remote_disconnect(error):
+        return True
+    if isinstance(error, FetchError):
+        if error.error_code in {"CAPTCHA_REQUIRED", "RATE_LIMITED"}:
+            return False
+        if error.http_status in {403, 419}:
+            return True
+        if error.error_code == "NETWORK_ERROR":
+            return True
+    return False
 
 
 def is_empty_advanced_result(body):
@@ -668,15 +1011,50 @@ def advanced_token(html, query, payload):
 def submit_advanced(query, start, end, ordinal):
     check_robots(ADVANCED, ROBOTS)
     check_robots(ADVANCED_SEARCH, ROBOTS)
-    opener, headers, html = anonymous_form(ADVANCED)
     payload = advanced_payload(query, start.isoformat(), end.isoformat(), ordinal)
-    token = advanced_token(html, query, payload)
-    return post_search(opener, headers, token, ADVANCED, ADVANCED_SEARCH, payload)
+    payload_sig = json.dumps(payload, sort_keys=True)
+    entry, reused = _acquire_cached_session(ADVANCED, payload_sig=payload_sig)
+    try:
+        token = advanced_token(entry.html, query, payload)
+    except FetchError:
+        if reused:
+            _invalidate_gem_session(ADVANCED, expected_entry=entry)
+            entry, reused = _acquire_cached_session(ADVANCED, payload_sig=payload_sig, force_refresh=True)
+            try:
+                token = advanced_token(entry.html, query, payload)
+            except FetchError:
+                _invalidate_gem_session(ADVANCED, expected_entry=entry)
+                raise
+        else:
+            _invalidate_gem_session(ADVANCED, expected_entry=entry)
+            raise
+
+    try:
+        body = post_search(entry.opener, entry.headers, token, ADVANCED, ADVANCED_SEARCH, payload)
+        if reused and _is_csrf_or_session_error(body):
+            raise FetchError("HTTP_ERROR", "GeM rejected the cached advanced search session token.", http_status=419)
+        with _SESSION_CACHE_LOCK:
+            entry.token = token
+            entry.last_payload_sig = payload_sig
+        return body
+    except (FetchError, URLError, OSError, HTTPException) as error:
+        _invalidate_gem_session(ADVANCED, expected_entry=entry)
+        if not reused or not _should_refresh_cached_session_on_error(error):
+            raise
+        fresh, _ = _acquire_cached_session(ADVANCED, payload_sig=payload_sig, force_refresh=True)
+        try:
+            fresh_token = advanced_token(fresh.html, query, payload)
+            body = post_search(fresh.opener, fresh.headers, fresh_token, ADVANCED, ADVANCED_SEARCH, payload)
+        except Exception:
+            _invalidate_gem_session(ADVANCED, expected_entry=fresh)
+            raise
+        with _SESSION_CACHE_LOCK:
+            fresh.token = fresh_token
+            fresh.last_payload_sig = payload_sig
+        return body
 
 
-def submit_search(keyword: str, page_number: int | None = None, *, require_end_clock: bool = False,
-                  exact: bool = False, session=None) -> bytes:
-    opener, headers, html, token = session if session is not None else public_search_session()
+def _validate_search_form(html: str, page_number: int | None, require_end_clock: bool) -> None:
     if page_number is not None and not (
         re.search(r"postdata\[['\"]page['\"]\]\s*=\s*page\b", html)
         and re.search(r"onPageClick\s*:\s*function\s*\(pageNumber\)\s*\{[^}]*\bloadBids\(pageNumber\)", html)
@@ -688,6 +1066,10 @@ def submit_search(keyword: str, page_number: int | None = None, *, require_end_c
         and re.search(r"end_date_js\.toLocaleTimeString\([^\n]*timeZone:\s*['\"]UTC['\"]", html)
     ):
         raise FetchError("PARSE_ERROR", "GeM's public closing-time display no longer matches the reviewed format.")
+
+
+def submit_search(keyword: str, page_number: int | None = None, *, require_end_clock: bool = False,
+                  exact: bool = False, session=None) -> bytes:
     payload = {
         "param": {"searchBid": keyword, "searchType": "exact" if exact else "fullText"},
         "filter": {
@@ -700,7 +1082,41 @@ def submit_search(keyword: str, page_number: int | None = None, *, require_end_c
     }
     if page_number is not None and page_number > 1:
         payload["page"] = page_number
-    return post_search(opener, headers, token, LISTING, SEARCH, payload)
+
+    if session is not None:
+        opener, headers, html, token = session
+        _validate_search_form(html, page_number, require_end_clock)
+        return post_search(opener, headers, token, LISTING, SEARCH, payload)
+
+    payload_sig = json.dumps(payload, sort_keys=True)
+    entry, reused = _acquire_cached_session(LISTING, payload_sig=payload_sig)
+    try:
+        _validate_search_form(entry.html, page_number, require_end_clock)
+    except FetchError:
+        _invalidate_gem_session(LISTING, expected_entry=entry)
+        raise
+
+    try:
+        body = post_search(entry.opener, entry.headers, entry.token, LISTING, SEARCH, payload)
+        if reused and _is_csrf_or_session_error(body):
+            raise FetchError("HTTP_ERROR", "GeM rejected the cached search session token.", http_status=419)
+        with _SESSION_CACHE_LOCK:
+            entry.last_payload_sig = payload_sig
+        return body
+    except (FetchError, URLError, OSError, HTTPException) as error:
+        _invalidate_gem_session(LISTING, expected_entry=entry)
+        if not reused or not _should_refresh_cached_session_on_error(error):
+            raise
+        fresh, _ = _acquire_cached_session(LISTING, payload_sig=payload_sig, force_refresh=True)
+        try:
+            _validate_search_form(fresh.html, page_number, require_end_clock)
+            body = post_search(fresh.opener, fresh.headers, fresh.token, LISTING, SEARCH, payload)
+        except Exception:
+            _invalidate_gem_session(LISTING, expected_entry=fresh)
+            raise
+        with _SESSION_CACHE_LOCK:
+            fresh.last_payload_sig = payload_sig
+        return body
 
 
 def post_search(opener, headers, token, form, endpoint, payload):

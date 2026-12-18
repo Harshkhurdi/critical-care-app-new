@@ -14,21 +14,25 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Empty, InlineBanner, Panel, TableSkeleton, count } from "../dashboard-ui";
 import {
-  PIPELINE_STAGE_OPTIONS,
   PIPELINE_UPDATED_EVENT,
   fetchPaginatedTenders,
   fetchPipelineSummary,
   formatCompactInr,
   formatInr,
   isAbortError,
-  normalizeDisplayStage,
   notifyPipelineUpdated,
   pipelineCalendarUrl,
   pipelineCsvUrl,
-  pipelineStageLabel,
   tenderCalendarUrl,
   updateTenderPipeline,
 } from "../lib/api";
+import {
+  ALL_PIPELINE_STAGE_OPTIONS,
+  PIPELINE_STAGES_META,
+  TRACKED_STAGE_ORDER,
+  getPipelineStageLabel,
+  type TrackedPipelineStage,
+} from "../lib/pipeline-stages";
 import { daysRemaining, displayedDeadline, submissionTime } from "../lib/format";
 import type {
   Dimension,
@@ -38,15 +42,7 @@ import type {
 } from "../lib/types";
 import { TenderDetailDrawer } from "./TenderDetailDrawer";
 
-type SimpleStage = "shortlisted" | "submitted" | "won" | "lost";
-type PipelineFilterTab = "all" | SimpleStage;
-
-const DISPLAY_STAGES: ReadonlyArray<SimpleStage> = [
-  "shortlisted",
-  "submitted",
-  "won",
-  "lost",
-];
+type PipelineFilterTab = "all" | TrackedPipelineStage;
 
 function dedupeTenders(lists: Tender[][]): Tender[] {
   const map = new Map<string, Tender>();
@@ -128,36 +124,6 @@ export function PipelineView({
               );
             }
           }
-        } else if (selectedTab === "shortlisted") {
-          queries.push(
-            fetchPaginatedTenders(
-              { page: 1, page_size: 200, status: "all", pipeline_stage: "shortlisted" },
-              controller.signal,
-            ),
-          );
-          if ((counts.preparing_docs ?? 0) > 0) {
-            queries.push(
-              fetchPaginatedTenders(
-                { page: 1, page_size: 200, status: "all", pipeline_stage: "preparing_docs" },
-                controller.signal,
-              ),
-            );
-          }
-        } else if (selectedTab === "lost") {
-          queries.push(
-            fetchPaginatedTenders(
-              { page: 1, page_size: 200, status: "all", pipeline_stage: "lost" },
-              controller.signal,
-            ),
-          );
-          if ((counts.no_bid ?? 0) > 0) {
-            queries.push(
-              fetchPaginatedTenders(
-                { page: 1, page_size: 200, status: "all", pipeline_stage: "no_bid" },
-                controller.signal,
-              ),
-            );
-          }
         } else {
           queries.push(
             fetchPaginatedTenders(
@@ -223,32 +189,40 @@ export function PipelineView({
   }
 
   const stageCounts = summary?.stage_counts;
-  const notedCount = (stageCounts?.shortlisted ?? 0) + (stageCounts?.preparing_docs ?? 0);
+  const shortlistedCount = stageCounts?.shortlisted ?? 0;
+  const preparingDocsCount = stageCounts?.preparing_docs ?? 0;
   const quotedCount = stageCounts?.submitted ?? 0;
   const wonCount = stageCounts?.won ?? 0;
-  const lostCount = (stageCounts?.lost ?? 0) + (stageCounts?.no_bid ?? 0);
-  const totalTrackedCount = notedCount + quotedCount + wonCount + lostCount;
+  const lostCount = stageCounts?.lost ?? 0;
+  const noBidCount = stageCounts?.no_bid ?? 0;
+  const totalTrackedCount =
+    shortlistedCount + preparingDocsCount + quotedCount + wonCount + lostCount + noBidCount;
 
   const groupedByStage = useMemo(() => {
-    const visibleStages: SimpleStage[] =
-      selectedTab === "all" ? [...DISPLAY_STAGES] : [selectedTab];
+    const visibleStages: TrackedPipelineStage[] =
+      selectedTab === "all" ? [...TRACKED_STAGE_ORDER] : [selectedTab];
 
     return visibleStages
       .map((stage) => ({
         stage,
-        tenders: items.filter(
-          (tender) => normalizeDisplayStage(tender.pipeline?.pipeline_stage) === stage,
-        ),
+        tenders: items.filter((tender) => tender.pipeline?.pipeline_stage === stage),
       }))
       .filter((group) => group.tenders.length > 0);
   }, [items, selectedTab]);
 
-  const stageTabs: ReadonlyArray<{ key: PipelineFilterTab; label: string; badge: number | null }> = [
+  const stageTabs: ReadonlyArray<{
+    key: PipelineFilterTab;
+    label: string;
+    badge: number | null;
+    title?: string;
+  }> = [
     { key: "all", label: "All", badge: summary ? totalTrackedCount : null },
-    { key: "shortlisted", label: "Noted", badge: summary ? notedCount : null },
-    { key: "submitted", label: "Quoted", badge: summary ? quotedCount : null },
-    { key: "won", label: "Won", badge: summary ? wonCount : null },
-    { key: "lost", label: "Lost", badge: summary ? lostCount : null },
+    ...TRACKED_STAGE_ORDER.map((stage) => ({
+      key: stage,
+      label: PIPELINE_STAGES_META[stage].label,
+      badge: summary ? (stageCounts?.[stage] ?? 0) : null,
+      title: PIPELINE_STAGES_META[stage].description,
+    })),
   ];
 
   const quotedTotal = summary?.total_active_quoted_value_inr ?? 0;
@@ -268,8 +242,8 @@ export function PipelineView({
           <div className="metric-value">{summary ? count(summary.active_count) : "—"}</div>
           <p>
             {summary
-              ? `${count(notedCount)} Noted · ${count(quotedCount)} Quoted`
-              : "Noted & Quoted bids"}
+              ? `${count(shortlistedCount)} Shortlisted · ${count(preparingDocsCount)} Preparing Docs · ${count(quotedCount)} Quoted`
+              : "Shortlisted, Preparing Docs & Quoted"}
           </p>
         </article>
 
@@ -286,7 +260,7 @@ export function PipelineView({
           >
             {summary ? formatCompactInr(summary.total_active_emd_inr) : "—"}
           </div>
-          <p>Active non-exempt bids</p>
+          <p>Shortlisted &amp; Preparing Docs (non-exempt)</p>
         </article>
 
         <article className="metric metric-compact">
@@ -335,6 +309,7 @@ export function PipelineView({
                 type="button"
                 className={`pipeline-stage-tab${active ? " is-active" : ""}`}
                 aria-pressed={active}
+                title={tab.title}
                 onClick={() => setSelectedTab(tab.key)}
               >
                 <span>{tab.label}</span>
@@ -385,18 +360,19 @@ export function PipelineView({
             title={
               selectedTab === "all"
                 ? "No tenders marked yet"
-                : `No tenders marked as ${pipelineStageLabel(selectedTab)}`
+                : `No tenders marked as ${getPipelineStageLabel(selectedTab)}`
             }
           >
             {selectedTab === "all" ? (
               <>
-                Mark any tender as Noted, Quoted, Won, or Lost from the Tenders table to track it here.{" "}
+                Mark any tender as Shortlisted, Preparing Docs, Quoted, Won, Lost, or No Bid from
+                the Tenders table or detail drawer to track it here.{" "}
                 <a className="button button-sm scan-primary" href="#tenders" style={{ marginInlineStart: 8 }}>
                   Browse Tenders
                 </a>
               </>
             ) : (
-              "Select another status tab above or mark a tender from the Tenders list."
+              "Select another stage tab above or update a tender's bid stage from the Tenders list."
             )}
           </Empty>
         </Panel>
@@ -406,15 +382,15 @@ export function PipelineView({
             <section
               key={stage}
               className="pipeline-stage-group"
-              aria-label={`${pipelineStageLabel(stage)} tenders`}
+              aria-label={`${getPipelineStageLabel(stage)} tenders`}
             >
               <header className="pipeline-stage-header">
                 <div className="pipeline-stage-header-left">
                   <span className={`badge badge-stage-${stage}`}>
                     <span className="status-dot" aria-hidden="true" />
-                    {pipelineStageLabel(stage)}
+                    {getPipelineStageLabel(stage)}
                   </span>
-                  <h3>{pipelineStageLabel(stage)}</h3>
+                  <h3>{getPipelineStageLabel(stage)}</h3>
                 </div>
                 <div className="pipeline-stage-meta">
                   <span>
@@ -468,15 +444,15 @@ export function PipelineView({
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none" }}>
                             <select
                               className="bid-status-select"
-                              data-status={stage}
+                              data-status={rawStage}
                               aria-label={`Change bid status for ${tender.id}`}
-                              value={stage}
+                              value={rawStage}
                               disabled={isBusy}
                               onChange={(event) =>
                                 void handleStageChange(tender, event.target.value as PipelineStage)
                               }
                             >
-                              {PIPELINE_STAGE_OPTIONS.map((opt) => (
+                              {ALL_PIPELINE_STAGE_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
                                   {opt.value === "none" ? "Clear status" : opt.label}
                                 </option>

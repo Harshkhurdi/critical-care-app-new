@@ -52,7 +52,7 @@ const navGroups: readonly NavLink["group"][] = [
 export const viewSubtitles: Record<NavViewKey, string> = {
   overview: "Discovered and verified medical equipment procurement across six target regions.",
   tenders: "Find and inspect tender records stored in the local database.",
-  pipeline: "Track your Noted, Quoted, Won, and Lost tenders in one place.",
+  pipeline: "Track Shortlisted, Preparing Docs, Quoted, Won, Lost, and No Bid tenders in one place.",
   "rate-contracts": "HMSCL approved rate contracts, vendor pricing, and validity windows.",
   "scan-monitor": "Run a scan and monitor saved listing checkpoints.",
   "review-queue": "Inspect records that require evidence or manual review.",

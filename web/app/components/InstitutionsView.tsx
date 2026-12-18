@@ -33,6 +33,7 @@ import type {
   CoverageSourceRow,
   Dimension,
   Tender,
+  UpstreamStatus,
 } from "../lib/types";
 import { TenderDetailDrawer } from "./TenderDetailDrawer";
 
@@ -47,8 +48,8 @@ const FILTER_CHIPS: { key: ModeFilter; label: string }[] = [
 ];
 
 const MODE_BADGE: Record<CoverageMode, { label: string; tone: Tone }> = {
-  direct_automated: { label: "Direct Automated", tone: "ok" },
-  covered_via_shared_portal: { label: "Covered via GeM / State eTenders", tone: "info" },
+  direct_automated: { label: "Auto listings + Auto PDFs", tone: "ok" },
+  covered_via_shared_portal: { label: "Covered via Shared Portal", tone: "info" },
   interactive_handoff: { label: "Interactive Handoff", tone: "accent" },
   manual_only: { label: "Manual Only", tone: "warn" },
 };
@@ -60,6 +61,8 @@ type InstitutionCard = {
   regionOrGroup: string | null;
   url: string | null;
   coverageMode: CoverageMode;
+  documentRoute?: boolean;
+  upstreamStatus?: UpstreamStatus | null;
   parentKeys: string[];
   note: string | null;
   activeCount: number;
@@ -219,8 +222,12 @@ export function InstitutionsView({
         );
         const totalCount = Math.max(row.candidates, matchingTenders.length);
 
+        const upstreamStatus = row.upstream_status ?? null;
+
         let note: string | null = null;
-        if (coverageMode === "covered_via_shared_portal") {
+        if (upstreamStatus?.detail) {
+          note = upstreamStatus.detail;
+        } else if (coverageMode === "covered_via_shared_portal") {
           note =
             row.next_action ||
             "Actively monitored through shared official procurement feeds (GeM and NIC state eTenders).";
@@ -229,7 +236,7 @@ export function InstitutionsView({
           note =
             fallbackPortal?.reason ??
             row.next_action ??
-            "WAF-protected institutional website. Launch a headed browser session on demand or track via GeM / NIC feeds.";
+            "Protected institutional portal. Launch a headed browser session on demand or track via GeM / NIC feeds.";
         } else if (coverageMode === "manual_only") {
           note = row.next_action || row.last_error || "Manual checking only.";
         } else if (row.last_error) {
@@ -243,6 +250,8 @@ export function InstitutionsView({
           regionOrGroup: row.group || null,
           url: safeSource(row.url),
           coverageMode,
+          documentRoute: Boolean(row.document_route),
+          upstreamStatus,
           parentKeys,
           note,
           activeCount,
@@ -253,7 +262,7 @@ export function InstitutionsView({
       }
     }
 
-    // Ensure the 5 WAF-blocked institutional portals are always represented even if coverage endpoint hasn't loaded
+    // Ensure all 6 interactive-handoff portals are represented even if coverage endpoint hasn't loaded
     if (coverageRows !== null) {
       for (const portal of FALLBACK_ASSISTED_PORTALS) {
         if (representedKeys.has(portal.source_key)) continue;
@@ -338,7 +347,7 @@ export function InstitutionsView({
       }
       if (!needle) return true;
       const parentLabels = entry.parentKeys.map((k) => parentConnectorLabel(k, coverageNames)).join(" ");
-      return `${entry.name} ${entry.regionOrGroup ?? ""} ${entry.sourceKey ?? ""} ${parentLabels}`
+      return `${entry.name} ${entry.regionOrGroup ?? ""} ${entry.sourceKey ?? ""} ${parentLabels} ${entry.upstreamStatus?.label ?? ""}`
         .toLowerCase()
         .includes(needle);
     });
@@ -450,7 +459,12 @@ export function InstitutionsView({
       ) : shortlist.length ? (
         <ul className="inst-list">
           {shortlist.map((entry) => {
-            const badge = MODE_BADGE[entry.coverageMode];
+            const badge =
+              entry.coverageMode === "direct_automated"
+                ? entry.documentRoute === false
+                  ? { label: "Auto listings + Manual PDF", tone: "info" as Tone }
+                  : { label: "Auto listings + Auto PDFs", tone: "ok" as Tone }
+                : MODE_BADGE[entry.coverageMode];
             const feedback = entry.sourceKey ? launchFeedback[entry.sourceKey] : undefined;
             const isExpanded = expandedId === entry.id;
 
@@ -471,7 +485,20 @@ export function InstitutionsView({
                         <span className="inst-active-count">{count(entry.activeCount)} active</span>
                       </span>
                     </div>
-                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: "6px",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                      }}
+                    >
+                      {entry.upstreamStatus ? (
+                        <Badge tone="warn">{entry.upstreamStatus.label}</Badge>
+                      ) : null}
+                      <Badge tone={badge.tone}>{badge.label}</Badge>
+                    </div>
                   </div>
 
                   {entry.note ? <p className="inst-card-note">{entry.note}</p> : null}

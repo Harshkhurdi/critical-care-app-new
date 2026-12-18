@@ -391,6 +391,12 @@ export type CoverageMode =
   | "interactive_handoff"
   | "manual_only";
 
+export type UpstreamStatus = {
+  code: string;
+  label: string;
+  detail: string;
+};
+
 export type CoverageSourceRow = {
   key: string;
   name: string;
@@ -401,6 +407,7 @@ export type CoverageSourceRow = {
   shared_with: string | null;
   indirect_sources?: string[];
   coverage_mode?: CoverageMode;
+  upstream_status?: UpstreamStatus | null;
   manual_check_date: string | null;
   unresolved_tasks: number;
   scan_scope: string | null;
@@ -432,7 +439,10 @@ export type CoverageSourceRow = {
 export type CoverageSourcesResponse = {
   rows: CoverageSourceRow[];
   basis: string;
-  totals: Record<string, number>;
+  totals: Record<string, number | Partial<Record<CoverageMode, number>>> & {
+    registered?: number;
+    coverage_modes?: Partial<Record<CoverageMode, number>>;
+  };
 };
 
 export type NavViewKey =

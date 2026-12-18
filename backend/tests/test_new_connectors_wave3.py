@@ -59,10 +59,7 @@ def test_registry_exports_all_six_net_new_adapters():
         assert not adapter.accepts_page(PageSpec("bogus", 999, "https://example.invalid/"))
         assert adapter.document_hosts
         assert callable(adapter.document_route)
-        if key == "hscc":
-            assert adapter.auto_documents is False
-        else:
-            assert adapter.auto_documents is True
+        assert adapter.auto_documents is True
 
 
 def test_zero_tls_weakening_invariants():
@@ -281,9 +278,8 @@ def test_auto_verify_sources_document_route_and_rejections(monkeypatch):
         lambda: {**ADAPTERS, **NEW_HEALTHCARE_ADAPTERS},
     )
     auto_sources = auto_verify_sources.automatic_sources()
-    for key in ("becil", "csir-csio", "iiser-mohali", "gmc-handwara", "gmc-rudrapur"):
+    for key in ("becil", "hscc", "csir-csio", "iiser-mohali", "gmc-handwara", "gmc-rudrapur"):
         assert key in auto_sources
-    assert "hscc" not in auto_sources
 
     # Valid routes for all 5 HTTPS auto-doc adapters
     assert auto_verify_sources.document_route(
@@ -302,9 +298,9 @@ def test_auto_verify_sources_document_route_and_rejections(monkeypatch):
         "https://www.gmcrudrapur.com/admin/tender/tender_6a8d9f9e3e147.pdf"
     ) == ("https://www.gmcrudrapur.com/admin/tender/tender_6a8d9f9e3e147.pdf", "pdf")
 
-    # HSCC plain HTTP is rejected by HTTPS-only auto_verify_sources, validated by hscc_document_route
+    # HSCC plain HTTP is narrowly opted in for hsccltd.co.in in auto_verify_sources
     hscc_pdf = "http://hsccltd.co.in/images/tender/Vol01_Section01_NIT_13-11-2026.pdf"
-    assert auto_verify_sources.document_route(hscc_pdf) is None
+    assert auto_verify_sources.document_route(hscc_pdf) == (hscc_pdf, "pdf")
     assert hscc_document_route(hscc_pdf) == (hscc_pdf, "pdf")
 
     # Strict rejections across all validators

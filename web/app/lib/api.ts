@@ -489,6 +489,7 @@ export const ASSISTED_PORTAL_KEYS = new Set<string>([
   "hbch-punjab",
   "nhm-himachal",
   "himachal-district-hospitals",
+  "defence-eproc",
 ]);
 
 export const FALLBACK_ASSISTED_PORTALS: AssistedPortal[] = [
@@ -537,24 +538,36 @@ export const FALLBACK_ASSISTED_PORTALS: AssistedPortal[] = [
     reason:
       "dduzhshimla.hp.gov.in returns HTTP 403 to automated headless requests. Launch an interactive check in a headed browser; equipment tenders are also covered via HP eTenders, HLL/HITES, and GeM.",
   },
+  {
+    source_key: "defence-eproc",
+    name: "Defence eProcurement (defproc.gov.in)",
+    entry_url: "https://defproc.gov.in/nicgep/app",
+    portal_home_url: "https://defproc.gov.in/",
+    indirect_sources: ["cppp", "gem"],
+    reason:
+      "defproc.gov.in tender search is CAPTCHA-gated and robots.txt is unverified. Launch an interactive headed-browser check for AFMS and Military Hospital bids; defence procurement is also monitored via CPPP and GeM.",
+  },
 ];
 
 const PARENT_CONNECTOR_NAMES: Record<string, string> = {
   gem: "GeM All Bids",
   "uttarakhand-etenders": "Uttarakhand eTenders",
   uktenders: "Uttarakhand eTenders",
+  "uttarakhand-medical-education": "Uttarakhand DME",
   "hp-etenders": "HP eTenders",
   hptenders: "HP eTenders",
   "haryana-etenders": "Haryana eTenders",
   "punjab-eproc": "Punjab eProc",
   "chandigarh-etenders": "Chandigarh eTenders",
   "jk-etenders": "J&K eTenders",
+  jkmscl: "JKMSCL",
   cppp: "CPPP",
   "cppp-epublish": "CPPP ePublish",
   hll: "HLL / HITES",
   "hll-lifecare": "HLL / HITES",
   hmscl: "HMSCL Rate Contracts",
   "gmc-mewat": "SHKM GMC Mewat",
+  "shkm-gmc": "SHKM GMC Mewat",
 };
 
 export function normalizeConnectorKey(key: string): string {

@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from sqlalchemy.exc import SQLAlchemyError
 
+from critical_app.adapters.gem import host_request_slot
 from critical_app.adapters.nic_portal import build_captcha_target_context, clean_portal_entry_url
 from critical_app.auto_verify import (
     NON_QUALIFYING_BOQ_SQL, OUTSIDE_TARGET_SQL, priority_tier_sql,
@@ -502,7 +503,8 @@ def process_claim(claim, adapter):
 
     try:
         with measure("listing_fetch_and_parse") as stage:
-            fetched = adapter.fetch(PageSpec(key=claim.page_key, number=claim.number, url=claim.url))
+            with host_request_slot(claim.host):
+                fetched = adapter.fetch(PageSpec(key=claim.page_key, number=claim.number, url=claim.url))
             stage["byte_length"] = fetched.byte_length
         with measure("database_persistence") as stage:
             stage["success"] = finish_page(claim, adapter, fetched)

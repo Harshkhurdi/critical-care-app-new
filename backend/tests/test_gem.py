@@ -181,6 +181,7 @@ def test_gem_never_submits_when_search_path_is_disallowed(monkeypatch):
 
 @pytest.mark.parametrize('page_number', [None, 1, 3])
 def test_gem_submits_public_controls_in_one_ephemeral_session(monkeypatch, page_number):
+    gem.clear_gem_session_cache()
     token = "a" * 32
     html = f'''
     <input type="search" id="searchBid">

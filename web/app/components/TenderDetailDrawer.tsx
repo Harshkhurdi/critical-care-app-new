@@ -5,18 +5,19 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { InlineBanner, labelOf, safeSource } from "../dashboard-ui";
 import {
   ApiError,
-  PIPELINE_STAGE_OPTIONS,
   fetchTenderPipeline,
   formatInr,
   isAbortError,
   isoToIstDatetimeLocal,
   istDatetimeLocalToIso,
-  normalizeDisplayStage,
   notifyPipelineUpdated,
-  pipelineStageLabel,
   tenderCalendarUrl,
   updateTenderPipeline,
 } from "../lib/api";
+import {
+  ALL_PIPELINE_STAGE_OPTIONS,
+  getPipelineStageLabel,
+} from "../lib/pipeline-stages";
 import {
   deadlineNote,
   displayedDeadline,
@@ -435,7 +436,7 @@ export function TenderDetailDrawer({
             {form.stage !== "none" ? (
               <span className={`badge badge-stage-${form.stage}`}>
                 <span className="status-dot" aria-hidden="true" />
-                {pipelineStageLabel(form.stage)}
+                {getPipelineStageLabel(form.stage)}
               </span>
             ) : null}
           </div>
@@ -502,7 +503,7 @@ export function TenderDetailDrawer({
             ) : form.stage !== "none" ? (
               <span className={`badge badge-stage-${form.stage}`}>
                 <span className="status-dot" aria-hidden="true" />
-                {pipelineStageLabel(form.stage)}
+                {getPipelineStageLabel(form.stage)}
               </span>
             ) : (
               <span className="tender-context">Not set</span>
@@ -524,17 +525,17 @@ export function TenderDetailDrawer({
                 Bid Status
               </span>
               <div className="stage-pill-group" role="group" aria-label="Bid status">
-                {PIPELINE_STAGE_OPTIONS.map((opt) => {
-                  const normalizedStage = normalizeDisplayStage(form.stage);
-                  const active = normalizedStage === opt.value;
+                {ALL_PIPELINE_STAGE_OPTIONS.map((opt) => {
+                  const active = form.stage === opt.value;
                   return (
                     <button
                       key={opt.value}
                       type="button"
                       className={`stage-pill${active ? " is-active" : ""}`}
                       aria-pressed={active}
+                      title={opt.description}
                       onClick={() => {
-                        if (normalizedStage !== opt.value) {
+                        if (form.stage !== opt.value) {
                           updateField("stage", opt.value);
                         }
                       }}

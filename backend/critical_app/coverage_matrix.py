@@ -105,7 +105,10 @@ def read_matrix(conn):
                 "candidates": len(candidates), "confirmed_equipment": confirmed,
                 "verified_delivery": len(verified), "verified_active": active,
                 "result": result, "last_verified_status": last_check,
-                "access_limits": sorted({s["detail"] for s in configured if s["status"] in {"manual_only","unsupported"} and s["detail"]}
+                # Only true manual_only / unsupported sources belong in access_limits;
+                # covered_via_shared_portal and interactive_handoff are tracked via their own coverage modes.
+                "access_limits": sorted({s["detail"] for s in configured
+                                         if s["status"] in {"manual_only", "unsupported"} and s["detail"]}
                                         | {p["scope_limit"] for p in regional if p["scope_limit"]}
                                         | {p["error_code"] for p in regional if p["status"] != "completed" and p["error_code"]}),
             })

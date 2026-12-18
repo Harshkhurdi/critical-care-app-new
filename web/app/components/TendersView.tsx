@@ -18,17 +18,16 @@ import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import {
   ACTIVE_PIPELINE_STAGES,
   ApiError,
-  PIPELINE_STAGE_OPTIONS,
   fetchFullOverview,
   fetchPaginatedTenders,
   fetchTenderById,
   formatCompactInr,
   formatInr,
   isAbortError,
-  normalizeDisplayStage,
   notifyPipelineUpdated,
   updateTenderPipeline,
 } from "../lib/api";
+import { ALL_PIPELINE_STAGE_OPTIONS, getPipelineStageMeta } from "../lib/pipeline-stages";
 import {
   daysRemaining,
   deadlineDate,
@@ -1353,7 +1352,7 @@ export function TendersView({
                 <tbody>
                   {visibleRows.map((tender) => {
                     const pipeline = effectivePipeline(tender);
-                    const stage: PipelineStage = normalizeDisplayStage(pipeline?.pipeline_stage);
+                    const stage: PipelineStage = getPipelineStageMeta(pipeline?.pipeline_stage).value;
                     const isBusy = Boolean(tender.key && shortlistingIds[tender.key]);
                     return (
                     <tr key={tender.key ?? `${tender.source}:${tender.id}`}>
@@ -1371,7 +1370,7 @@ export function TendersView({
                               void handleStatusChange(tender, event.target.value as PipelineStage);
                             }}
                           >
-                            {PIPELINE_STAGE_OPTIONS.map((opt) => (
+                            {ALL_PIPELINE_STAGE_OPTIONS.map((opt) => (
                               <option key={opt.value} value={opt.value}>
                                 {opt.value === "none" ? "—" : opt.label}
                               </option>

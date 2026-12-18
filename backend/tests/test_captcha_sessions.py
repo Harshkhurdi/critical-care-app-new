@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import threading
 from time import sleep
-from uuid import uuid4
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,7 +19,8 @@ from critical_app.adapters.nic_portal import (
     build_captcha_target_context,
     clean_portal_entry_url,
 )
-from critical_app.adapters.types import FetchedPage, PersistedPage
+from critical_app.adapters.types import FetchedPage, PageSpec, PersistedPage
+from tests.test_foundation import migrate, test_schema  # noqa: F401
 
 
 CAPTCHA_FORM_HTML = """
@@ -521,5 +524,323 @@ def test_captcha_sessions_router_endpoints(monkeypatch):
             assert retried.status_code == 200
             assert retried.json()["session_state"] == "resolved"
             assert retried.json()["status"] == "resolved"
+    finally:
+        test_mgr.shutdown_all()
+
+
+# --- 4. Assisted Institutional & Defence eProcurement Persistence & Lifecycle Tests ---
+
+
+DEFENCE_POST_CAPTCHA_HTML = """
+<html><body>
+  <table class="outer_layout">
+    <tr><td>
+      <table id="table" class="list_table">
+        <tr>
+          <th>S.No</th>
+          <th>e-Published Date</th>
+          <th>Bid Submission Closing Date</th>
+          <th>Tender Opening Date</th>
+          <th>Title and Ref.No./Tender ID</th>
+          <th>Organisation Chain</th>
+        </tr>
+        <tr>
+          <td>1.</td>
+          <td>14-Dec-2026 09:30 AM</td>
+          <td>26-Dec-2026 05:00 PM</td>
+          <td>27-Dec-2026 11:00 AM</td>
+          <td><a href="/nicgep/app?page=FrontEndViewTender">[Procurement of ICU Ventilator and C-Arm System][MOD/CHWC/2026/01][2026_IHQ_665544_1]</a></td>
+          <td>IHQ of MoD (Army)||Command Hospital Western Command Chandimandir</td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>
+"""
+
+INSTITUTIONAL_SAMPLE_HTML = {
+    "gmch-sector32": """
+    <html><body><table>
+      <tr><th>S.No</th><th>Tender Description</th><th>Document</th></tr>
+      <tr><td>1</td><td>Supply of ICU Ventilator at GMCH Sector 32 Chandigarh</td>
+          <td><a href="/sites/default/files/gmch-vent-2026.pdf">PDF</a></td></tr>
+    </table></body></html>
+    """,
+    "tmc": """
+    <html><body><table>
+      <tr><th>Ref No</th><th>Tender Title</th><th>Document</th></tr>
+      <tr><td>TMH/MUM/2026/01</td><td>Supply of Biphasic Defibrillator at Tata Memorial Hospital Mumbai</td>
+          <td><a href="/tenders/tmh-defib-2026.pdf">PDF</a></td></tr>
+    </table></body></html>
+    """,
+    "hbch-punjab": """
+    <html><body><table>
+      <tr><th>Ref No</th><th>Tender Title</th><th>Document</th></tr>
+      <tr><td>TMC/HBCH&amp;RC/NC/2026/02</td><td>Procurement of Syringe Infusion Pump for HBCH&amp;RC New Chandigarh Mullanpur</td>
+          <td><a href="/tenders/hbch-nc-pump-2026.pdf">PDF</a></td></tr>
+    </table></body></html>
+    """,
+    "nhm-himachal": """
+    <html><body><table>
+      <tr><th>S.No</th><th>Tender Subject</th><th>Notice</th></tr>
+      <tr><td>1</td><td>Procurement of Multiparameter Patient Monitors for NHM Himachal Pradesh</td>
+          <td><a href="/uploads/nhm-hp-monitors.pdf">NIT PDF</a></td></tr>
+    </table></body></html>
+    """,
+    "himachal-district-hospitals": """
+    <html><body><table>
+      <tr><th>S.No</th><th>Notice Title</th><th>File</th></tr>
+      <tr><td>1</td><td>e-Tender for Mobile C-Arm Imaging System at DDU Zonal Hospital Shimla</td>
+          <td><a href="/notices/ddu-shimla-carm.pdf">Download</a></td></tr>
+    </table></body></html>
+    """,
+    "defence-eproc": DEFENCE_POST_CAPTCHA_HTML,
+}
+
+
+@pytest.mark.parametrize(
+    "source_key",
+    [
+        "gmch-sector32",
+        "tmc",
+        "hbch-punjab",
+        "nhm-himachal",
+        "himachal-district-hospitals",
+        "defence-eproc",
+    ],
+)
+def test_default_persist_resolution_succeeds_for_all_assisted_portals_unit(monkeypatch, source_key):
+    entry_url = cs.resolve_assisted_entry_url(source_key)
+    host = urlsplit(entry_url).hostname or ""
+    page_spec = PageSpec("interactive-check", 1, entry_url)
+    target_ctx = cs.build_assisted_target_context(source_key, "interactive-check", 1)
+    fetched = cs.parse_post_captcha_page(
+        INSTITUTIONAL_SAMPLE_HTML[source_key],
+        source_key=source_key,
+        page_spec=page_spec,
+        target_context=target_ctx,
+    )
+    assert len(fetched.data) == 1
+    assert fetched.data[0]["categories"], f"Expected medical category match for {source_key}"
+
+    executed_sql: list[tuple[str, tuple]] = []
+
+    class FakeConn:
+        def execute(self, sql, params=()):
+            executed_sql.append((str(sql), tuple(params) if params else ()))
+            return self
+
+    @contextmanager
+    def fake_tx(**_kwargs):
+        yield FakeConn()
+
+    commit_calls: list[dict] = []
+
+    def fake_commit_assisted_page(conn, **kwargs):
+        commit_calls.append(kwargs)
+        assert isinstance(kwargs["adapter"], cs._AssistedPortalPersistenceAdapter)
+        assert kwargs["adapter"].source == source_key
+        assert kwargs["adapter"].parser_version == "assisted-portal-handoff-v1"
+        assert kwargs["adapter"].accepts_page(kwargs["fetched"].page) is True
+        return PersistedPage(candidates=1, observation_count=len(kwargs["fetched"].data), tender_ids=["t-1"])
+
+    monkeypatch.setattr(cs, "transaction", fake_tx)
+    monkeypatch.setattr(cs, "commit_assisted_page", fake_commit_assisted_page)
+    monkeypatch.setattr(cs, "_has_captcha_session_columns", lambda _conn: True)
+
+    task = cs.TaskSnapshot(
+        task_id=str(uuid4()),
+        scan_id=uuid4(),
+        source_key=source_key,
+        page_key="interactive-check",
+        page_number=1,
+        page_url=entry_url,
+        host=host,
+        entry_url=entry_url,
+        target_context=target_ctx,
+        reason=cs.ASSISTED_INSTITUTIONAL_PORTALS[source_key]["block_reason"],
+        status="open",
+    )
+
+    result = cs._default_persist_resolution(task, fetched)
+    assert result == PersistedPage(candidates=1, observation_count=1, tender_ids=["t-1"])
+    assert len(commit_calls) == 1
+    assert commit_calls[0]["source_key"] == source_key
+    assert commit_calls[0]["task_id"] == UUID(task.task_id)
+
+    # Verified sources row ensured before commit and scan_assistance marked resolved
+    assert any("INSERT INTO sources" in sql and source_key in params for sql, params in executed_sql)
+    assert any(
+        "UPDATE scan_assistance" in sql and "status='resolved'" in sql and UUID(task.task_id) in params
+        for sql, params in executed_sql
+    )
+
+
+def test_defence_eproc_launch_parse_persist_resolve_lifecycle(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    driver = FakeBrowserDriver(CAPTCHA_FORM_HTML)
+    recorded_states: list[tuple[str, str | None, bool]] = []
+    commit_calls: list[dict] = []
+
+    class FakeConn:
+        def execute(self, _sql, _params=()):
+            return self
+
+    @contextmanager
+    def fake_tx(**_kwargs):
+        yield FakeConn()
+
+    def fake_commit(conn, **kwargs):
+        commit_calls.append(kwargs)
+        return PersistedPage(candidates=1, observation_count=len(kwargs["fetched"].data), tender_ids=["def-1"])
+
+    monkeypatch.setattr(cs, "transaction", fake_tx)
+    monkeypatch.setattr(cs, "commit_assisted_page", fake_commit)
+    monkeypatch.setattr(cs, "_has_captcha_session_columns", lambda _conn: True)
+
+    mgr = cs.CaptchaSessionManager(
+        poll_interval_seconds=5.0,
+        driver_factory=lambda: driver,
+        availability_check=lambda: (True, None),
+        state_persister=lambda tid, state, msg, resolved: recorded_states.append((state, msg, resolved)),
+        # Exercise the REAL _default_persist_resolution path (not a stub lambda)
+        resolution_persister=cs._default_persist_resolution,
+    )
+
+    entry_url = cs.resolve_assisted_entry_url("defence-eproc")
+    task = cs.TaskSnapshot(
+        task_id=str(uuid4()),
+        scan_id=uuid4(),
+        source_key="defence-eproc",
+        page_key="interactive-check",
+        page_number=1,
+        page_url=entry_url,
+        host="defproc.gov.in",
+        entry_url=entry_url,
+        target_context=cs.build_assisted_target_context("defence-eproc", "interactive-check", 1),
+        reason=cs.ASSISTED_INSTITUTIONAL_PORTALS["defence-eproc"]["block_reason"],
+        status="open",
+    )
+
+    try:
+        status = mgr.launch(task, wait_seconds=5.0)
+        assert status.session_state == "awaiting_captcha"
+        assert driver.events[0] == ("start",)
+        assert driver.events[1] == ("goto", "https://defproc.gov.in/nicgep/app")
+        assert driver.events[2][0] == "navigate_in_session"
+        assert driver.events[2][1] == "defence-eproc"
+
+        # Mistyped CAPTCHA -> captcha_rejected + refresh_captcha
+        driver.set_html(INVALID_CAPTCHA_HTML)
+        rejected = mgr.retry(task, wait_seconds=5.0)
+        assert rejected.session_state == "captcha_rejected"
+        assert driver.refresh_count == 1
+
+        # Human submits CAPTCHA -> NIC GePNIC results table appears -> retry commits via _default_persist_resolution
+        driver.set_html(DEFENCE_POST_CAPTCHA_HTML)
+        resolved = mgr.retry(task, wait_seconds=5.0)
+        assert resolved.session_state == "resolved"
+        assert recorded_states[-1][0] == "resolved"
+        assert recorded_states[-1][2] is True
+        assert len(commit_calls) == 1
+        assert isinstance(commit_calls[0]["adapter"], cs._AssistedPortalPersistenceAdapter)
+        fetched = commit_calls[0]["fetched"]
+        assert len(fetched.data) == 1
+        assert fetched.data[0]["reference"] == "2026_IHQ_665544_1"
+        assert set(fetched.data[0]["categories"]) == {"VENTILATORS", "C_ARM"}
+
+        # Zero cookie leakage
+        logs_text = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert SECRET_COOKIE_VALUE not in logs_text
+        assert SECRET_COOKIE_VALUE not in repr(recorded_states)
+        assert SECRET_COOKIE_VALUE not in repr(fetched)
+    finally:
+        mgr.shutdown_all()
+
+
+@pytest.mark.parametrize(
+    "source_key",
+    [
+        "gmch-sector32",
+        "tmc",
+        "hbch-punjab",
+        "nhm-himachal",
+        "himachal-district-hospitals",
+        "defence-eproc",
+    ],
+)
+def test_db_assisted_portal_full_launch_persist_and_resolve(test_schema, monkeypatch, source_key):
+    """End-to-end PostgreSQL test exercising _ensure_assisted_portal_task, _default_persist_resolution, and commit_assisted_page."""
+    migrate()
+
+    app = FastAPI()
+    app.include_router(cs.router)
+    driver = FakeBrowserDriver(CAPTCHA_FORM_HTML)
+    test_mgr = cs.CaptchaSessionManager(
+        poll_interval_seconds=5.0,
+        driver_factory=lambda: driver,
+        availability_check=lambda: (True, None),
+        state_persister=cs._default_persist_session_state,
+        resolution_persister=cs._default_persist_resolution,
+    )
+    monkeypatch.setattr(cs, "SESSION_MANAGER", test_mgr)
+
+    try:
+        with TestClient(app) as client:
+            # 1. Launch on empty DB (sources row does not exist yet)
+            launched = client.post(f"/assistance/sources/{source_key}/launch", json={})
+            assert launched.status_code == 200, launched.text
+            task_body = launched.json()
+            task_id = task_body["id"]
+            assert task_body["source_key"] == source_key
+            assert task_body["session_state"] == "awaiting_captcha"
+            assert task_body["entry_url"] == cs.ASSISTED_INSTITUTIONAL_ENTRY_URLS[source_key]
+
+            # 2. Operator completes verification and lands on tender listing -> click Retry
+            driver.set_html(INSTITUTIONAL_SAMPLE_HTML[source_key])
+            retried = client.post(f"/assistance/{task_id}/retry", json={})
+            assert retried.status_code == 200, retried.text
+            resolved_body = retried.json()
+            assert resolved_body["status"] == "resolved"
+            assert resolved_body["session_state"] == "resolved"
+
+        # 3. Verify PostgreSQL state: sources, scan_pages checkpoint, tenders, tender_items, source_observations, scan_assistance
+        with cs.transaction(snapshot=True) as conn:
+            src_row = conn.execute(
+                "SELECT key, status, detail FROM sources WHERE key=%s", (source_key,)
+            ).fetchone()
+            assert src_row is not None
+            assert src_row[0] == source_key
+            assert src_row[1] == "partial"
+
+            page_row = conn.execute(
+                """SELECT status, parser_version, candidates, observation_count, error_code
+                   FROM scan_pages WHERE source_key=%s AND page_key='interactive-check'""",
+                (source_key,),
+            ).fetchone()
+            assert page_row == ("completed", "assisted-portal-handoff-v1", 1, 1, None)
+
+            assist_row = conn.execute(
+                "SELECT status, session_state FROM scan_assistance WHERE id=%s",
+                (UUID(task_id),),
+            ).fetchone()
+            assert assist_row == ("resolved", "resolved")
+
+            obs_count = conn.execute(
+                "SELECT count(*) FROM source_observations WHERE source_key=%s AND tender_id IS NOT NULL",
+                (source_key,),
+            ).fetchone()[0]
+            assert obs_count == 1
+
+            tender_row = conn.execute(
+                "SELECT id, source_key FROM tenders WHERE source_key=%s",
+                (source_key,),
+            ).fetchone()
+            assert tender_row is not None
+            item_count = conn.execute(
+                "SELECT count(*) FROM tender_items WHERE tender_id=%s",
+                (tender_row[0],),
+            ).fetchone()[0]
+            assert item_count >= 1
     finally:
         test_mgr.shutdown_all()

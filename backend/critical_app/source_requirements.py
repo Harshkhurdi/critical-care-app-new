@@ -82,6 +82,12 @@ CLASSIFICATIONS = (
     "automated_validated", "automated_partial", "manual_only", "shared_publication",
     "permission_required", "blocked_by_portal", "temporarily_unavailable", "no_relevant_route", "not_implemented", "user_disabled",
 )
+COVERAGE_MODES = (
+    "direct_automated",
+    "covered_via_shared_portal",
+    "interactive_handoff",
+    "manual_only",
+)
 GEPNIC2X_PARTIAL_PORTALS: frozenset[str] = frozenset(("punjab-eproc", "uttarakhand-etenders"))
 
 # Live verification overlay (2026-12-13): Wave A (HTTP/TLS-blocked) & Wave B (unlocked institutional HTML registers).
@@ -402,8 +408,72 @@ LIVE_SOURCE_AUDITS_2026_12_13: dict[str, dict[str, str]] = {
 
 
 INTERACTIVE_HANDOFF_KEYS: frozenset[str] = frozenset((
-    "gmch-sector32", "tmc", "hbch-punjab", "nhm-himachal", "himachal-district-hospitals",
+    "gmch-sector32", "tmc", "hbch-punjab", "nhm-himachal", "himachal-district-hospitals", "defence-eproc",
 ))
+
+# Structured upstream health / access status for degraded, WAF/anti-bot, CAPTCHA, or robots-blocked portals.
+UPSTREAM_STATUS_METADATA: dict[str, dict[str, str]] = {
+    "bbmb-nangal": {
+        "code": "http_500",
+        "label": "Upstream HTTP 500",
+        "detail": "bbmb.gov.in tender endpoints return HTTP 500; covered indirectly via CPPP and GeM.",
+    },
+    "gmsh-sector16": {
+        "code": "http_500",
+        "label": "Upstream HTTP 500",
+        "detail": "chdcityhospital.gov.in tender listing returns HTTP 500; covered indirectly via Chandigarh eTenders and GeM.",
+    },
+    "slbsgmch-nerchowk": {
+        "code": "expired_ssl",
+        "label": "Expired SSL",
+        "detail": "slbsgmchmandi.com serves an expired self-signed TLS certificate; covered indirectly via HP eTenders and GeM.",
+    },
+    "gmc-anantnag": {
+        "code": "expired_ssl",
+        "label": "Expired SSL",
+        "detail": "gmcanantnag.net serves an expired TLS certificate; covered indirectly via J&K eTenders, JKMSCL, and GeM.",
+    },
+    "gmc-hamirpur": {
+        "code": "anti_bot_wall",
+        "label": "Anti-bot challenge",
+        "detail": "rgmchamirpur.org serves an InfinityFree slowAES anti-bot wall; covered indirectly via HP eTenders and GeM.",
+    },
+    "gmch-sector32": {
+        "code": "http_403_robots",
+        "label": "Upstream HTTP 403",
+        "detail": "gmch.gov.in returns HTTP 403 on robots.txt; available via Interactive Handoff and covered indirectly via Chandigarh eTenders and GeM.",
+    },
+    "nhm-himachal": {
+        "code": "http_403_robots",
+        "label": "Upstream HTTP 403",
+        "detail": "nhm.hp.gov.in returns HTTP 403 on robots.txt; available via Interactive Handoff and covered indirectly via HP eTenders and GeM.",
+    },
+    "himachal-district-hospitals": {
+        "code": "http_403_robots",
+        "label": "Upstream HTTP 403",
+        "detail": "dduzhshimla.hp.gov.in returns HTTP 403 on robots.txt; available via Interactive Handoff and covered indirectly via HP eTenders, HLL, and GeM.",
+    },
+    "tmc": {
+        "code": "waf_blocked",
+        "label": "F5 WAF blocked",
+        "detail": "tmc.gov.in enforces an F5 BIG-IP ASM WAF block against automated crawlers; available via Interactive Handoff and covered indirectly via CPPP and GeM.",
+    },
+    "hbch-punjab": {
+        "code": "waf_blocked",
+        "label": "F5 WAF blocked",
+        "detail": "HBCH Sangrur / New Chandigarh routes tenders to WAF-blocked tmc.gov.in; available via Interactive Handoff and covered indirectly via CPPP and GeM.",
+    },
+    "defence-eproc": {
+        "code": "captcha_gated",
+        "label": "CAPTCHA-gated",
+        "detail": "defproc.gov.in tender search is CAPTCHA-gated with unverified robots.txt; available via Interactive Handoff and covered indirectly via CPPP and GeM.",
+    },
+    "ireps": {
+        "code": "robots_disallowed",
+        "label": "robots.txt disallowed",
+        "detail": "Indian Railways eProcurement disallows automated access via robots.txt; strictly manual lookup only.",
+    },
+}
 
 # Wave 3 remediation & net-new connector overlay (2026-12-14).
 WAVE3_AUDITS_2026_12_14: dict[str, dict] = {
@@ -648,8 +718,8 @@ WAVE3_AUDITS_2026_12_14: dict[str, dict] = {
         "checked_date": "2026-12-14",
         "detail": (
             "Verified live 14 Dec 2026: https://hsccindia.com/ links to http://hsccltd.co.in/tender.html (port 443 rejects TLS 1.2+; "
-            "plain HTTP listing returns 100 unique hospital/CCB/AIIMS notices incl. GeM IDs). Wired with auto_documents=False because "
-            "auto_verify_sources enforces HTTPS-only PDF retrieval; GeM/CPPP separately publish HSCC bids."
+            "plain HTTP listing returns 100 unique hospital/CCB/AIIMS notices incl. GeM IDs). Wired with auto_documents=True using a "
+            "narrowly scoped plain-HTTP PDF allowlist for first-party hsccltd.co.in tender documents; GeM/CPPP separately publish HSCC bids."
         ),
     },
     "csir-csio": {
@@ -695,6 +765,67 @@ WAVE3_AUDITS_2026_12_14: dict[str, dict] = {
         "detail": (
             "Unlocked and verified live 14 Dec 2026: robots.txt permitted, /tender.php returned live tender table with verified "
             "/admin/tender/*.pdf download. Wired in ADAPTERS with auto_documents=True; Uttarakhand eTenders and GeM separately publish bids."
+        ),
+    },
+    # --- Reclassified J&K Shared-Portal Authorities, GMC Narnaul & Interactive-Handoff Defence Portal ---
+    "gmc-kathua": {
+        "url": "https://jktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "jk-etenders",
+        "indirect_sources": ["jk-etenders", "jkmscl", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026: gmckathua.in/tenders.php renders committee PDFs rather than a structured institutional tender register. "
+            "Official GMC Kathua procurement is actively monitored via J&K eTenders, JKMSCL, and GeM."
+        ),
+    },
+    "gmc-doda": {
+        "url": "https://jktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "jk-etenders",
+        "indirect_sources": ["jk-etenders", "jkmscl", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026: gmcdoda.in has no reachable standalone institutional tender register (DNS unreachable). "
+            "Official GMC Doda procurement is actively monitored via J&K eTenders, JKMSCL, and GeM."
+        ),
+    },
+    "jk-district-hospitals": {
+        "url": "https://jktenders.gov.in/nicgep/app",
+        "classification": "shared_publication",
+        "shared_with": "jk-etenders",
+        "indirect_sources": ["jk-etenders", "jkmscl", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026: J&K government district hospitals publish official procurement via shared state channels; "
+            "actively monitored through J&K eTenders (Health and Medical Education / DHS Jammu & Kashmir), JKMSCL, and GeM."
+        ),
+    },
+    "defence-eproc": {
+        "url": "https://defproc.gov.in/nicgep/app",
+        "classification": "blocked_by_portal",
+        "shared_with": "cppp",
+        "indirect_sources": ["cppp", "gem"],
+        "coverage_mode": "interactive_handoff",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "Verified 14 Dec 2026 (blocked_by_portal): defproc.gov.in/robots.txt is unverified and tender search is CAPTCHA-gated. "
+            "Registered for on-demand Interactive Handoff in captcha_sessions (entry_url=https://defproc.gov.in/nicgep/app); "
+            "AFMS and Military Hospital bids are also monitored via CPPP and GeM."
+        ),
+    },
+    "gmc-narnaul": {
+        "url": "https://gmcmewat.ac.in/Tender",
+        "classification": "shared_publication",
+        "shared_with": "shkm-gmc",
+        "indirect_sources": ["shkm-gmc", "haryana-etenders", "gem"],
+        "coverage_mode": "covered_via_shared_portal",
+        "checked_date": "2026-12-14",
+        "detail": (
+            "GMC Narnaul notices are published jointly on the monitored SHKM GMC Mewat listing alongside Haryana eTenders and GeM."
         ),
     },
 }
@@ -950,11 +1081,13 @@ def read_source_requirements(conn):
         else:
             indirect_sources = []
         coverage_mode = audit.get("coverage_mode") or (
-            "direct_automated" if automation == "implemented"
+            "direct_automated" if (automation == "implemented" or key in ADAPTERS)
             else "interactive_handoff" if key in INTERACTIVE_HANDOFF_KEYS
             else "covered_via_shared_portal" if (classification == "shared_publication" or shared_with_key)
             else "manual_only"
         )
+        upstream_meta = audit.get("upstream_status") or UPSTREAM_STATUS_METADATA.get(key)
+        upstream_status = dict(upstream_meta) if upstream_meta else None
         rows.append({
             "key": key, "name": label, "group": group, "registered": source is not None,
             "url": source["url"] if source else shared["url"] if shared else audit.get("url"),
@@ -963,6 +1096,7 @@ def read_source_requirements(conn):
             "shared_with": shared_with_key,
             "indirect_sources": indirect_sources,
             "coverage_mode": coverage_mode,
+            "upstream_status": upstream_status,
             "manual_check_date": audit.get("checked_date"),
             "unresolved_tasks": assistance.get(key, 0),
             "scan_scope": recent.get("mode"), "scan_started_at": recent.get("started_at"),
@@ -985,6 +1119,14 @@ def read_source_requirements(conn):
                 + ([source["detail"]] if source and source["detail"] else [])
                 + ([audit["detail"]] if audit.get("detail") else []))),
         })
-    return {"rows": rows, "totals": {"registered": sum(row["registered"] for row in rows),
-            **{status: sum(row["classification"] == status for row in rows) for status in CLASSIFICATIONS}},
-            "basis": "Page totals reflect the last planned scan for each source. Candidate totals count distinct saved tenders observed there. Document retrieval and legal checks are measured separately."}
+    return {
+        "rows": rows,
+        "totals": {
+            "registered": sum(row["registered"] for row in rows),
+            **{status: sum(row["classification"] == status for row in rows) for status in CLASSIFICATIONS},
+            "coverage_modes": {
+                mode: sum(row["coverage_mode"] == mode for row in rows) for mode in COVERAGE_MODES
+            },
+        },
+        "basis": "Page totals reflect the last planned scan for each source. Candidate totals count distinct saved tenders observed there. Document retrieval and legal checks are measured separately.",
+    }

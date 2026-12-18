@@ -74,6 +74,11 @@ GEM_DOCUMENT_HOSTS: frozenset[str] = frozenset({
     "bidplus.gem.gov.in",
     "bidplus-global.gem.gov.in",
 })
+# Narrowly scoped plain-HTTP opt-in ONLY for official portals whose port 443 rejects TLS 1.2+.
+# Strict host allowlisting, pinned redirect hosts, and file magic-byte validation still apply.
+PLAIN_HTTP_DOCUMENT_ALLOWLIST: dict[str, frozenset[str]] = {
+    "hscc": frozenset({"hsccltd.co.in", "www.hsccltd.co.in"}),
+}
 # Generous per-request timeout profiles for official verification PDF downloads and
 # slow government portals (TLS verification remains strictly enforced).
 VERIFICATION_DOCUMENT_PROFILE = HttpProfile(socket_timeout=12.0, response_timeout=35.0)
@@ -305,12 +310,50 @@ def _browser_document_adapter_for_url(url: str) -> object | None:
     return None
 
 
-def _dynamic_adapter_document_route(value: str, parsed) -> tuple[str, str] | None:
+def _plain_http_allowed_hosts(url: str, *, source_key: str | None = None) -> frozenset[str]:
+    """Return the pinned plain-HTTP host allowlist if `url` is explicitly opted in, else empty."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return frozenset()
+    if (parsed.scheme or "").lower() != "http":
+        return frozenset()
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return frozenset()
+    if source_key is not None:
+        allowed = PLAIN_HTTP_DOCUMENT_ALLOWLIST.get(source_key)
+        if not allowed or host not in allowed:
+            return frozenset()
+        adapter = _registered_adapters().get(source_key)
+        if adapter is None or not (
+            getattr(adapter, "auto_documents", False) or getattr(adapter, "browser_documents", False)
+        ):
+            return frozenset()
+        return allowed if host in _adapter_hosts(adapter) else frozenset()
+    for adapter_key, adapter in _auto_document_adapters():
+        allowed = PLAIN_HTTP_DOCUMENT_ALLOWLIST.get(adapter_key)
+        if allowed and host in allowed and host in _adapter_hosts(adapter):
+            return allowed
+    return frozenset()
+
+
+def is_plain_http_document_allowed(url: str, *, source_key: str | None = None) -> bool:
+    """Return True only for explicitly allowlisted plain-HTTP official document sources/hosts."""
+    return bool(_plain_http_allowed_hosts(url, source_key=source_key))
+
+
+def _dynamic_adapter_document_route(value: str, parsed, *, source_key: str | None = None) -> tuple[str, str] | None:
     host = (parsed.netloc or "").strip().lower()
     if not host:
         return None
-    for _, adapter in _auto_document_adapters():
+    input_scheme = (parsed.scheme or "").lower()
+    for adapter_key, adapter in _auto_document_adapters():
+        if source_key is not None and adapter_key != source_key:
+            continue
         if host not in _adapter_hosts(adapter):
+            continue
+        if input_scheme == "http" and not _plain_http_allowed_hosts(value, source_key=adapter_key):
             continue
         custom_router = getattr(adapter, "document_route", None)
         if callable(custom_router):
@@ -319,7 +362,14 @@ def _dynamic_adapter_document_route(value: str, parsed) -> tuple[str, str] | Non
                 route_url, route_kind = route
                 route_kind = (route_kind or "").lower()
                 if isinstance(route_url, str) and route_kind in ALLOWED_CONTENT_TYPES:
+                    route_scheme = (urlsplit(route_url).scheme or "").lower()
+                    if route_scheme == "http" and not _plain_http_allowed_hosts(route_url, source_key=adapter_key):
+                        continue
+                    if route_scheme not in {"https", "http"}:
+                        continue
                     return route_url, route_kind
+            continue
+        if input_scheme != "https":
             continue
         if parsed.query or parsed.fragment:
             continue
@@ -338,11 +388,15 @@ def _dynamic_adapter_document_route(value: str, parsed) -> tuple[str, str] | Non
     return None
 
 
-def document_route(value):
+def document_route(value, *, source_key: str | None = None):
     if not isinstance(value, str) or len(value) > 1600 or not value.isprintable():
         return None
     try:
         url = urlsplit(value)
+        if url.scheme == "http":
+            if not _plain_http_allowed_hosts(value, source_key=source_key):
+                return None
+            return _dynamic_adapter_document_route(value, url, source_key=source_key)
         if url.scheme != "https":
             return None
         if url.netloc == UPLOAD_HOST:
@@ -409,8 +463,8 @@ def document_route(value):
     return None
 
 
-def retrieve_document(url):
-    route = document_route(url)
+def retrieve_document(url, *, source_key: str | None = None):
+    route = document_route(url) if source_key is None else document_route(url, source_key=source_key)
     if not route:
         raise FetchError("UNSUPPORTED_ROUTE", "No reviewed public attachment route is available.")
     url, kind = route
@@ -421,41 +475,53 @@ def retrieve_document(url):
             "UNSUPPORTED_FORMAT",
             f"The official attachment format '{kind or 'unknown'}' is not supported for automated retrieval.",
         )
-    redirect_hosts = _adapter_allowed_redirect_hosts(url)
-    robots_url = f"https://{urlsplit(url).netloc}/robots.txt"
-    browser_adapter = _browser_document_adapter_for_url(url)
-    if browser_adapter is not None:
-        doc_hosts = _adapter_hosts(browser_adapter) | redirect_hosts
-        referer = getattr(browser_adapter, "document_referer", None)
-        if callable(referer):
-            referer = referer(url)
-        body, _content_type, _final_url = fetch_binary_via_browser(
-            url,
-            robots_url=robots_url,
-            referer=referer,
-            allowed_hosts=doc_hosts,
-            limit=MAX_DOCUMENT_BYTES,
-            use_chromium_default_ua=getattr(browser_adapter, "use_chromium_default_ua", True),
-            check_robots_in_browser=getattr(browser_adapter, "check_robots_in_browser", True),
-            allowed_content_types=allowed | {"application/octet-stream"},
-        )
-    elif redirect_hosts:
-        _verification_check_robots(url, robots_url, allowed_redirect_hosts=redirect_hosts)
-        body = _verification_public_get(
-            url,
-            content_type=allowed | {"application/octet-stream"},
-            limit=MAX_DOCUMENT_BYTES,
-            allowed_redirect_hosts=redirect_hosts,
-            profile=verification_http_profile(url),
-        )
+    parsed = urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    plain_http_hosts = frozenset()
+    if scheme == "http":
+        plain_http_hosts = _plain_http_allowed_hosts(url, source_key=source_key)
+        if not plain_http_hosts:
+            raise FetchError("UNSUPPORTED_ROUTE", "Plain HTTP document retrieval is not permitted for this source or host.")
+        redirect_hosts = plain_http_hosts
+    elif scheme == "https":
+        redirect_hosts = _adapter_allowed_redirect_hosts(url)
     else:
-        _verification_check_robots(url, robots_url)
-        body = _verification_public_get(
-            url,
-            content_type=allowed | {"application/octet-stream"},
-            limit=MAX_DOCUMENT_BYTES,
-            profile=verification_http_profile(url),
-        )
+        raise FetchError("UNSUPPORTED_ROUTE", "No reviewed public attachment route is available.")
+    robots_url = f"{scheme}://{parsed.netloc}/robots.txt"
+    browser_adapter = _browser_document_adapter_for_url(url)
+    with gem.host_request_slot(parsed.hostname or ""):
+        if browser_adapter is not None:
+            doc_hosts = _adapter_hosts(browser_adapter) | redirect_hosts
+            referer = getattr(browser_adapter, "document_referer", None)
+            if callable(referer):
+                referer = referer(url)
+            body, _content_type, _final_url = fetch_binary_via_browser(
+                url,
+                robots_url=robots_url,
+                referer=referer,
+                allowed_hosts=doc_hosts,
+                limit=MAX_DOCUMENT_BYTES,
+                use_chromium_default_ua=getattr(browser_adapter, "use_chromium_default_ua", True),
+                check_robots_in_browser=getattr(browser_adapter, "check_robots_in_browser", True),
+                allowed_content_types=allowed | {"application/octet-stream"},
+            )
+        elif redirect_hosts:
+            _verification_check_robots(url, robots_url, allowed_redirect_hosts=redirect_hosts)
+            body = _verification_public_get(
+                url,
+                content_type=allowed | {"application/octet-stream"},
+                limit=MAX_DOCUMENT_BYTES,
+                allowed_redirect_hosts=redirect_hosts,
+                profile=verification_http_profile(url),
+            )
+        else:
+            _verification_check_robots(url, robots_url)
+            body = _verification_public_get(
+                url,
+                content_type=allowed | {"application/octet-stream"},
+                limit=MAX_DOCUMENT_BYTES,
+                profile=verification_http_profile(url),
+            )
     if kind not in {"html", "htm"} and body.lstrip().startswith(b"<"):
         if has_captcha(body[:2_000_000].decode("utf-8", errors="replace")):
             raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.")
@@ -575,20 +641,21 @@ def fetch_listing(kind, url, reference):
         digest = fingerprints[0] if len(fingerprints) == 1 else stable_hash(*fingerprints)
         return [n for n in notices if n.get("kind") != "supplemental"], digest
     if kind == "gem_status" and gem.BID_NUMBER.fullmatch(reference) and url == gem.LISTING:
-        _verification_check_robots(gem.LISTING, gem.ROBOTS)
-        _verification_check_robots(gem.SEARCH, gem.ROBOTS)
-        session = gem.public_search_session()
-        body = ongoing_response(reference, session)
-        try:
-            notices, _ = gem.parse_result_page(body.decode("utf-8-sig"), 1, include_portal_identity=True)
-            matching = [notice for notice in notices if notice["reference"] == reference]
-            if len(matching) == 1:
-                matching[0]["gem_amendment"] = check_corrigendum(session, matching[0])
-            return notices, sha256(body).hexdigest()
-        except (UnicodeError, TypeError, ValueError, OverflowError):
-            if has_captcha(body.decode("utf-8", errors="replace")):
-                raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.") from None
-            raise FetchError("PARSE_ERROR", "The official bid status response could not be interpreted.") from None
+        with gem.host_request_slot(gem.LISTING):
+            _verification_check_robots(gem.LISTING, gem.ROBOTS)
+            _verification_check_robots(gem.SEARCH, gem.ROBOTS)
+            session = gem.public_search_session()
+            body = ongoing_response(reference, session)
+            try:
+                notices, _ = gem.parse_result_page(body.decode("utf-8-sig"), 1, include_portal_identity=True)
+                matching = [notice for notice in notices if notice["reference"] == reference]
+                if len(matching) == 1:
+                    matching[0]["gem_amendment"] = check_corrigendum(session, matching[0])
+                return notices, sha256(body).hexdigest()
+            except (UnicodeError, TypeError, ValueError, OverflowError):
+                if has_captcha(body.decode("utf-8", errors="replace")):
+                    raise FetchError("CAPTCHA_REQUIRED", "The portal requested human verification.") from None
+                raise FetchError("PARSE_ERROR", "The official bid status response could not be interpreted.") from None
     raise FetchError("UNSUPPORTED_ROUTE", "This source has no reviewed status or amendment lookup.")
 
 

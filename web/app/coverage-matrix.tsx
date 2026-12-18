@@ -1,9 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { InlineBanner, Panel, TableSkeleton, TextLink, safeSource } from "./dashboard-ui";
-import { ASSISTED_PORTAL_KEYS, parentConnectorLabel } from "./lib/api";
-import type { CoverageMode } from "./lib/types";
+import { Badge, InlineBanner, Panel, TableSkeleton, TextLink, safeSource, type Tone } from "./dashboard-ui";
+import {
+  ASSISTED_PORTAL_KEYS,
+  deriveCoverageMode,
+  getIndirectSourceKeys,
+  parentConnectorLabel,
+} from "./lib/api";
+import type { CoverageMode, CoverageSourcesResponse, UpstreamStatus } from "./lib/types";
 import "./tender-visibility.css";
 
 type Cell = {
@@ -43,6 +48,7 @@ type RequiredSource = {
   shared_with: string | null;
   indirect_sources?: string[];
   coverage_mode?: CoverageMode;
+  upstream_status?: UpstreamStatus | null;
   manual_check_date: string | null;
   unresolved_tasks: number;
   scan_scope: string | null;
@@ -71,7 +77,11 @@ type RequiredSource = {
   }[];
 };
 
-type SourceMatrix = { rows: RequiredSource[]; basis: string; totals: Record<string, number> };
+type SourceMatrix = {
+  rows: RequiredSource[];
+  basis: string;
+  totals: CoverageSourcesResponse["totals"];
+};
 
 const automationLabels = {
   automated_validated: "Automated and validated",
@@ -123,6 +133,46 @@ const CAPTCHA_PORTAL_KEYS = new Set([
   "haryana-etenders",
   "uttarakhand-etenders",
 ]);
+
+function describeEvidenceRoute(
+  source: RequiredSource,
+  mode: CoverageMode,
+): { label: string; tone: Tone; detail?: string } {
+  if (mode === "direct_automated") {
+    if (source.document_route) {
+      return {
+        label: "Auto listings + Auto PDFs",
+        tone: "ok",
+      };
+    }
+    return {
+      label: "Auto listings + Manual PDF",
+      tone: "info",
+      detail:
+        CAPTCHA_PORTAL_KEYS.has(source.key) || source.captcha_observed
+          ? "Listing scans are automated; document downloads are CAPTCHA-gated."
+          : "Listing scans are automated; documents require manual retrieval.",
+    };
+  }
+  if (mode === "interactive_handoff") {
+    return {
+      label: "Interactive Handoff",
+      tone: "accent",
+      detail: "On-demand headed-browser check plus shared portal monitoring.",
+    };
+  }
+  if (mode === "covered_via_shared_portal") {
+    return {
+      label: "Covered via Shared Portal",
+      tone: "info",
+    };
+  }
+  return {
+    label: "Manual Only",
+    tone: "warn",
+    detail: "Automated crawling disallowed; manual portal lookup only.",
+  };
+}
 
 function deriveCoverageCategory(source: RequiredSource): CoverageCategoryKey {
   if (source.coverage_mode === "interactive_handoff" || ASSISTED_PORTAL_KEYS.has(source.key)) {
@@ -410,15 +460,18 @@ export function SourceRequirements() {
               </div>
               <dl className="coverage-totals-strip">
                 <div>
-                  <dd>{data.totals.registered}</dd>
+                  <dd>{typeof data.totals.registered === "number" ? data.totals.registered : 0}</dd>
                   <dt>registered</dt>
                 </div>
-                {Object.entries(automationLabels).map(([key, label]) => (
-                  <div key={key}>
-                    <dd>{data.totals[key] ?? 0}</dd>
-                    <dt>{label.toLowerCase()}</dt>
-                  </div>
-                ))}
+                {Object.entries(automationLabels).map(([key, label]) => {
+                  const totalValue = data.totals[key];
+                  return (
+                    <div key={key}>
+                      <dd>{typeof totalValue === "number" ? totalValue : 0}</dd>
+                      <dt>{label.toLowerCase()}</dt>
+                    </div>
+                  );
+                })}
               </dl>
               {rows.length === 0 ? (
                 <p className="panel-note">No sources match this filter.</p>
@@ -443,6 +496,9 @@ export function SourceRequirements() {
                   <tbody>
                     {rows.map((source) => {
                       const url = safeSource(source.url);
+                      const coverageMode = deriveCoverageMode(source);
+                      const indirectKeys = getIndirectSourceKeys(source);
+                      const evidenceRoute = describeEvidenceRoute(source, coverageMode);
                       const manual = [
                         "manual_only",
                         "shared_publication",
@@ -463,13 +519,30 @@ export function SourceRequirements() {
                             <div>{source.group}</div>
                           </th>
                           <td>
-                            <div style={{ marginBlockStart: 0, marginBlockEnd: "5px" }}>
+                            <div
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                gap: "5px",
+                                alignItems: "center",
+                                marginBlockStart: 0,
+                                marginBlockEnd: "5px",
+                              }}
+                            >
                               <span className={`coverage-cat-pill ${category.pillClass}`}>
                                 {category.label}
                               </span>
+                              {source.upstream_status ? (
+                                <Badge tone="warn">{source.upstream_status.label}</Badge>
+                              ) : null}
                             </div>
                             {source.registered ? "Registered" : "Unregistered"} ·{" "}
                             {automationLabels[source.classification]}
+                            {source.upstream_status ? (
+                              <div className="panel-note" style={{ marginBlockStart: "4px" }}>
+                                {source.upstream_status.detail}
+                              </div>
+                            ) : null}
                             {source.shared_with ? (
                               <div>
                                 Published through{" "}
@@ -477,9 +550,9 @@ export function SourceRequirements() {
                                   parentConnectorLabel(source.shared_with)}
                               </div>
                             ) : null}
-                            {source.indirect_sources && source.indirect_sources.length > 0 ? (
+                            {indirectKeys.length > 0 ? (
                               <div className="connector-pill-row" style={{ marginBlockStart: "5px" }}>
-                                {source.indirect_sources.map((key) => (
+                                {indirectKeys.map((key) => (
                                   <span key={key} className="connector-pill connector-pill-static">
                                     {parentConnectorLabel(key)}
                                   </span>
@@ -539,8 +612,8 @@ export function SourceRequirements() {
                                 </p>
                                 <p>
                                   {source.manual_check_date
-                                    ? `Manual source review ${source.manual_check_date} IST.`
-                                    : "No dated manual check is recorded."}{" "}
+                                    ? `${coverageMode === "manual_only" ? "Manual source review" : "Latest source audit"} ${source.manual_check_date} IST.`
+                                    : "No dated source audit is recorded."}{" "}
                                   {source.unresolved_tasks} outstanding assistance tasks.
                                 </p>
                                 <div className="scan-actions">
@@ -564,9 +637,19 @@ export function SourceRequirements() {
                             equipment · {source.verified_active} verified active
                           </td>
                           <td>
-                            {source.document_route
-                              ? "Reviewed original route"
-                              : "Manual evidence"}
+                            <Badge tone={evidenceRoute.tone}>{evidenceRoute.label}</Badge>
+                            {evidenceRoute.detail ? (
+                              <div style={{ marginBlockStart: "4px" }}>{evidenceRoute.detail}</div>
+                            ) : null}
+                            {coverageMode === "covered_via_shared_portal" && indirectKeys.length > 0 ? (
+                              <div className="connector-pill-row" style={{ marginBlockStart: "5px" }}>
+                                {indirectKeys.map((key) => (
+                                  <span key={key} className="connector-pill connector-pill-static">
+                                    {parentConnectorLabel(key)}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
                             {source.primary_source_originals_saved ? (
                               <div>Official original saved on a tender attributed to this source</div>
                             ) : null}

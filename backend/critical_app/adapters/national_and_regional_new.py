@@ -3,7 +3,8 @@
 Covers six live-verified, robots-permitted public tender registers discovered in Wave 3:
   1. becil          — Broadcast Engineering Consultants India Limited (https://www.becil.com/offering-/tenders)
   2. hscc           — HSCC (India) Limited (http://hsccltd.co.in/tender.html; official HTTP-only portal
-                      whose port 443 rejects TLS 1.2+, so auto_documents=False while listing ingestion is live)
+                      whose port 443 rejects TLS 1.2+, opted into narrowly scoped plain-HTTP document
+                      retrieval with strict host allowlisting and magic-byte validation)
   3. csir-csio      — CSIR-Central Scientific Instruments Organisation, Chandigarh
                       (https://www.csio.res.in/PurchaseTenders.php)
   4. iiser-mohali   — Indian Institute of Science Education and Research, Mohali
@@ -675,9 +676,10 @@ def parse_hscc_listing(html: str, page: PageSpec) -> list[dict]:
 
 class HSCCAdapter(ListingAdapter):
     # HSCC's official host hsccltd.co.in rejects TLS 1.2+ on port 443 and serves tender.html + PDFs
-    # over plain HTTP (as linked from https://hsccindia.com/). Keep auto_documents=False because
-    # auto_verify_sources.document_route() strictly enforces HTTPS-only automatic downloads.
-    auto_documents = False
+    # over plain HTTP (as linked from https://hsccindia.com/). Automatic document verification is
+    # enabled via the narrowly scoped PLAIN_HTTP_DOCUMENT_ALLOWLIST in auto_verify_sources with
+    # strict host/redirect allowlisting and %PDF-/magic-byte validation.
+    auto_documents = True
     document_hosts = HSCC_HOSTS
     document_extensions = ("pdf", "doc", "docx", "xls", "xlsx")
     allowed_redirect_hosts = HSCC_HOSTS
@@ -689,9 +691,10 @@ class HSCCAdapter(ListingAdapter):
             parse_hscc_listing,
             "hscc-tenders-v1",
             "Public HSCC (India) Ltd. tender register (http://hsccltd.co.in/tender.html, officially linked "
-            "from https://hsccindia.com/; port 443 rejects TLS 1.2+, so listing ingestion is plain HTTP and "
-            "automatic PDF verification remains disabled in HTTPS-only auto_verify_sources). Verify bid PDFs "
-            "and GeM/CPPP/TenderWizard schedules separately.",
+            "from https://hsccindia.com/; port 443 rejects TLS 1.2+, so listing ingestion and official "
+            "document verification use the narrowly scoped plain-HTTP allowlist for hsccltd.co.in with "
+            "strict host/redirect pinning and file magic-byte validation). Verify GeM/CPPP/TenderWizard "
+            "schedules separately.",
         )
 
     def document_route(self, value: str) -> tuple[str, str] | None:

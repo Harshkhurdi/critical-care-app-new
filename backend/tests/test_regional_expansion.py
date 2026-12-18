@@ -315,9 +315,11 @@ def test_phase12_87_requirement_matrix_and_dec6_audit_integrity(test_schema):
         assert audits[key]["classification"] == "automated_partial"
         assert audits[key]["checked_date"] == "2026-12-14"
 
-    for key in ("defence-eproc", "ireps"):
-        assert audits[key]["classification"] == "manual_only"
-        assert audits[key]["checked_date"] == "2026-12-06"
+    assert audits["ireps"]["classification"] == "manual_only"
+    assert audits["ireps"]["checked_date"] == "2026-12-06"
+    assert audits["defence-eproc"]["classification"] == "blocked_by_portal"
+    assert audits["defence-eproc"]["coverage_mode"] == "interactive_handoff"
+    assert audits["defence-eproc"]["checked_date"] == "2026-12-14"
     assert audits["hmscl"]["classification"] == "shared_publication"
     assert audits["hmscl"]["shared_with"] == "haryana-etenders"
 

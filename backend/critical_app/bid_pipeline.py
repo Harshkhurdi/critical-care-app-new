@@ -48,6 +48,15 @@ ACTIVE_PIPELINE_STAGES: tuple[str, ...] = (
     "preparing_docs",
     "submitted",
 )
+PIPELINE_STAGE_LABELS: dict[str, str] = {
+    "none": "Not set",
+    "shortlisted": "Shortlisted",
+    "preparing_docs": "Preparing Docs",
+    "submitted": "Quoted",
+    "won": "Won",
+    "lost": "Lost",
+    "no_bid": "No Bid",
+}
 VALID_PIPELINE_STAGE_FILTERS: frozenset[str] = frozenset((*PIPELINE_STAGES, "active_pipeline"))
 
 CHECKLIST_KEYS: tuple[str, ...] = (
@@ -991,18 +1000,26 @@ def _build_vevent_lines(
     return lines
 
 
+def _format_stage_description(stage: str) -> str:
+    label = PIPELINE_STAGE_LABELS.get(stage, stage)
+    if stage == "none" or label.lower() == stage.lower():
+        return label
+    return f"{label} ({stage})"
+
+
 def _build_deadline_event(row: dict[str, Any], dtstart: datetime, now_utc: datetime, *, pending: bool = False) -> list[str]:
     bid_number = row["bid_number"]
     title = row["title"]
     institution = row["institution"] or "Unspecified"
     stage = row["pipeline_stage"] or "none"
+    stage_display = _format_stage_description(stage)
     emd_label = _format_emd_label(_to_float(row["emd_amount_inr"]), bool(row["emd_exempt"]))
     url = _sanitize_ics_url(row["url"]) or ""
     summary_prefix = "[Bid Deadline Pending]" if pending else "[Bid Deadline]"
     desc_lines = [
         f"Bid Number: {bid_number}",
         f"Institution: {institution}",
-        f"Pipeline Stage: {stage}",
+        f"Pipeline Stage: {stage_display}",
         f"EMD: {emd_label}",
     ]
     if pending:
@@ -1029,12 +1046,13 @@ def _build_pre_bid_event(row: dict[str, Any], dtstart: datetime, now_utc: dateti
     title = row["title"]
     institution = row["institution"] or "Unspecified"
     stage = row["pipeline_stage"] or "none"
+    stage_display = _format_stage_description(stage)
     location = row["pre_bid_location"]
     url = _sanitize_ics_url(row["url"]) or ""
     desc_lines = [
         f"Bid Number: {bid_number}",
         f"Institution: {institution}",
-        f"Pipeline Stage: {stage}",
+        f"Pipeline Stage: {stage_display}",
     ]
     if location:
         desc_lines.append(f"Location: {location}")
@@ -1142,7 +1160,7 @@ def build_pipeline_ics(conn: Connection) -> str:
             FROM tender_bid_tracking bt
             JOIN tenders t ON t.id = bt.tender_id
             LEFT JOIN current_submission_windows w ON w.tender_id = t.id
-            WHERE bt.pipeline_stage IN ('shortlisted', 'preparing_docs')
+            WHERE bt.pipeline_stage IN ('shortlisted', 'preparing_docs', 'submitted')
             """
         )
     ).mappings().all()
